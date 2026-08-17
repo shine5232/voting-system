@@ -101,7 +101,7 @@ function handleLogout() {
 async function handleLogin() {
   loading.value = true;
   try {
-    await userStore.login(username.value, password.value);
+    await userStore.login(username.value.trim(), password.value.trim());
     showToast('登录成功');
     const redirect = route.query.redirect || '/projects';
     router.push(redirect);

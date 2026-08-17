@@ -1,3 +1,4 @@
+const XLSX = require('xlsx');
 const { getDb } = require('../db');
 const { getProjectDetail, recalculateProjectPool } = require('./projectService');
 const { getJudge } = require('./judgeService');
@@ -32,6 +33,81 @@ function normalizeProjectJudgePayload(payload) {
     singleEntryNoLimit: normalizeFlag(payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? payload.singleEntryUnlimited ?? payload.single_entry_unlimited),
     status: payload.status === 'disabled' ? 'disabled' : 'active'
   };
+}
+
+function rowsFromImportPayload(payload) {
+  if (Array.isArray(payload.rows)) {
+    return payload.rows;
+  }
+  if (!payload.fileBase64) {
+    throw new Error('缺少导入数据');
+  }
+
+  const buffer = Buffer.from(payload.fileBase64, 'base64');
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const firstSheet = workbook.SheetNames[0];
+  if (!firstSheet) {
+    throw new Error('Excel 文件没有工作表');
+  }
+  return XLSX.utils.sheet_to_json(workbook.Sheets[firstSheet], { defval: '' });
+}
+
+function normalizeProjectJudgeImportRow(row) {
+  return {
+    username: String(row.username ?? row.账号 ?? row.用户名 ?? '').trim(),
+    realName: String(row.realName ?? row.real_name ?? row.姓名 ?? row.评委姓名 ?? '').trim(),
+    projectRole: String(row.projectRole ?? row.project_role ?? row.评委角色 ?? row.角色 ?? '').trim(),
+    quota: row.quota ?? row.配额 ?? '',
+    singleEntryNoLimit: row.singleEntryNoLimit ?? row.single_entry_no_limit ?? row.单项不限 ?? row.单作品不限 ?? '',
+    status: row.status ?? row.状态 ?? 'active'
+  };
+}
+
+function getImportRole(roleValue) {
+  const db = getDb();
+  const normalized = String(roleValue || '').trim();
+  if (normalized) {
+    return db.prepare(`
+      SELECT id, role_code, role_name, default_quota, status, sort_order, remark
+      FROM judge_roles
+      WHERE deleted_at IS NULL AND status = 'active'
+        AND (role_code = ? OR role_name = ?)
+      ORDER BY sort_order ASC, id ASC
+      LIMIT 1
+    `).get(normalized, normalized);
+  }
+  return getJudgeRoleByCode('normal') || db.prepare(`
+    SELECT id, role_code, role_name, default_quota, status, sort_order, remark
+    FROM judge_roles
+    WHERE deleted_at IS NULL AND status = 'active'
+    ORDER BY sort_order ASC, id ASC
+    LIMIT 1
+  `).get();
+}
+
+function findImportJudge(row) {
+  const db = getDb();
+  if (row.username) {
+    const judge = db.prepare(`
+      SELECT id, username, real_name, phone, department_name, status, remark, deleted_at
+      FROM judges
+      WHERE username = ?
+      ORDER BY id ASC
+      LIMIT 1
+    `).get(row.username);
+    return { judge, ambiguous: false };
+  }
+  if (row.realName) {
+    const judges = db.prepare(`
+      SELECT id, username, real_name, phone, department_name, status, remark, deleted_at
+      FROM judges
+      WHERE real_name = ?
+      ORDER BY id ASC
+      LIMIT 2
+    `).all(row.realName);
+    return { judge: judges[0], ambiguous: judges.length > 1 };
+  }
+  return { judge: null, ambiguous: false };
 }
 
 function listProjectJudges(projectId, { keyword = '', status = '' } = {}) {
@@ -153,6 +229,156 @@ function bindJudge(projectId, payload) {
   return getProjectJudge(result.lastInsertRowid);
 }
 
+function importProjectJudges(projectId, payload, adminId) {
+  const db = getDb();
+  const project = getProjectDetail(projectId);
+  if (!project) {
+    throw new Error('项目不存在');
+  }
+  if (['ended', 'locked', 'published'].includes(project.status)) {
+    throw new Error('当前状态不允许批量绑定评委');
+  }
+
+  const rows = rowsFromImportPayload(payload);
+  const fileName = payload.fileName || 'project-judges.xlsx';
+
+  const tx = db.transaction(() => {
+    const batchResult = db.prepare(`
+      INSERT INTO import_batches (
+        project_id, import_type, file_name, total_rows, success_rows,
+        failed_rows, created_by, created_at
+      ) VALUES (?, 'project_judge', ?, ?, 0, 0, ?, datetime('now', 'localtime'))
+    `).run(projectId, fileName, rows.length, adminId);
+
+    const batchId = batchResult.lastInsertRowid;
+    let successRows = 0;
+    let skippedRows = 0;
+    let failedRows = 0;
+    const items = [];
+    const existingBinding = db.prepare(`
+      SELECT id, status
+      FROM project_judges
+      WHERE project_id = ? AND judge_id = ?
+    `);
+    const insertBinding = db.prepare(`
+      INSERT INTO project_judges (
+        project_id, judge_id, project_role, quota, single_entry_no_limit, used_quota, status,
+        finished_flag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
+    `);
+
+    const pushItem = (item) => {
+      items.push(item);
+      if (item.status === 'success') successRows++;
+      else if (item.status === 'skipped') skippedRows++;
+      else failedRows++;
+    };
+
+    for (let i = 0; i < rows.length; i++) {
+      const rawRow = rows[i];
+      const rowNo = i + 2;
+      const row = normalizeProjectJudgeImportRow(rawRow);
+      const targetName = row.username || row.realName;
+      try {
+        if (!row.username && !row.realName) {
+          pushItem({ rowNo, status: 'skipped', targetName, rawData: rawRow, errorMessage: '账号和姓名均为空，已跳过' });
+          continue;
+        }
+
+        const { judge, ambiguous } = findImportJudge(row);
+        if (ambiguous) {
+          pushItem({ rowNo, status: 'skipped', targetName, rawData: rawRow, errorMessage: '姓名匹配到多个评委，请填写账号' });
+          continue;
+        }
+        if (!judge) {
+          pushItem({ rowNo, status: 'skipped', targetName, rawData: rawRow, errorMessage: '评委数据表中不存在该人员' });
+          continue;
+        }
+        if (judge.deleted_at) {
+          pushItem({ rowNo, status: 'skipped', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '评委已删除，已跳过' });
+          continue;
+        }
+        if (judge.status !== 'active') {
+          pushItem({ rowNo, status: 'skipped', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '评委未启用，已跳过' });
+          continue;
+        }
+        if (existingBinding.get(projectId, judge.id)) {
+          pushItem({ rowNo, status: 'skipped', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '评委已绑定当前项目' });
+          continue;
+        }
+
+        const role = getImportRole(row.projectRole);
+        if (!role || role.status !== 'active') {
+          pushItem({ rowNo, status: 'skipped', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '评委角色不存在或已停用' });
+          continue;
+        }
+
+        const hasQuota = row.quota !== undefined && row.quota !== null && row.quota !== '';
+        const quota = hasQuota ? Number(row.quota) : Number(role.default_quota || 0);
+        if (!Number.isFinite(quota) || quota < 0) {
+          pushItem({ rowNo, status: 'failed', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '配额必须为大于等于 0 的数字' });
+          continue;
+        }
+
+        insertBinding.run(
+          projectId,
+          judge.id,
+          role.role_code,
+          quota,
+          normalizeFlag(row.singleEntryNoLimit),
+          row.status === 'disabled' || row.status === '停用' || row.status === '禁用' ? 'disabled' : 'active'
+        );
+        pushItem({ rowNo, status: 'success', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '' });
+      } catch (err) {
+        pushItem({ rowNo, status: 'failed', targetName, rawData: rawRow, errorMessage: err.message || '绑定失败' });
+      }
+    }
+
+    const insertItem = db.prepare(`
+      INSERT INTO import_batch_items (
+        batch_id, row_no, status, target_name, raw_data, error_message, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+    `);
+    for (const item of items) {
+      insertItem.run(
+        batchId,
+        item.rowNo,
+        item.status,
+        item.targetName,
+        JSON.stringify(item.rawData),
+        item.errorMessage
+      );
+    }
+
+    db.prepare(`
+      UPDATE import_batches
+      SET success_rows = ?, failed_rows = ?
+      WHERE id = ?
+    `).run(successRows, skippedRows + failedRows, batchId);
+
+    return { batchId, totalRows: rows.length, successRows, skippedRows, failedRows, items };
+  });
+
+  const result = tx();
+  recalculateProjectPool(projectId);
+  db.save();
+  return result;
+}
+
+function exportProjectJudgeTemplate() {
+  const worksheet = XLSX.utils.aoa_to_sheet([[
+    '账号',
+    '姓名',
+    '评委角色',
+    '配额',
+    '单项不限',
+    '状态'
+  ]]);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, '项目评委绑定模板');
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
 function updateProjectJudge(projectJudgeId, payload) {
   const db = getDb();
   const before = getProjectJudge(projectJudgeId);
@@ -232,6 +458,8 @@ module.exports = {
   listProjectJudges,
   getProjectJudge,
   bindJudge,
+  importProjectJudges,
+  exportProjectJudgeTemplate,
   updateProjectJudge,
   disableProjectJudge,
   refreshJudgeUsage

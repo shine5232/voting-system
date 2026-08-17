@@ -51,6 +51,8 @@ function rebuildWeightedModeTables(db) {
   const projectRulesSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_rules'").get();
   const existingProjectColumns = db.prepare('PRAGMA table_info(projects)').all().map((row) => row.name);
   const existingRuleColumns = db.prepare('PRAGMA table_info(project_rules)').all().map((row) => row.name);
+  const importBatchSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'import_batches'").get();
+  const importBatchItemSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'import_batch_items'").get();
   const projectTableNeedsRebuild = !projectSql || !String(projectSql.sql || '').includes("'weighted_group'");
   const projectRuleTableNeedsRebuild = !projectRulesSql
     || !String(projectRulesSql.sql || '').includes("'weighted_group'")
@@ -152,6 +154,62 @@ function rebuildWeightedModeTables(db) {
     try {
       db.exec('ALTER TABLE project_judges ADD COLUMN single_entry_no_limit INTEGER NOT NULL DEFAULT 0;');
     } catch (err) {}
+  }
+
+  if (importBatchSql && !String(importBatchSql.sql || '').includes("'project_judge'")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS import_batches_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER,
+        import_type TEXT NOT NULL CHECK(import_type IN ('entry', 'judge', 'project_judge')),
+        file_name TEXT NOT NULL,
+        total_rows INTEGER NOT NULL DEFAULT 0,
+        success_rows INTEGER NOT NULL DEFAULT 0,
+        failed_rows INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
+        FOREIGN KEY (created_by) REFERENCES admin_users(id) ON DELETE RESTRICT
+      );
+    `);
+    db.exec(`
+      INSERT INTO import_batches_new (
+        id, project_id, import_type, file_name, total_rows, success_rows,
+        failed_rows, created_by, created_at
+      )
+      SELECT
+        id, project_id, import_type, file_name, total_rows, success_rows,
+        failed_rows, created_by, created_at
+      FROM import_batches;
+    `);
+    db.exec('DROP TABLE import_batches;');
+    db.exec('ALTER TABLE import_batches_new RENAME TO import_batches;');
+  }
+
+  if (importBatchItemSql && !String(importBatchItemSql.sql || '').includes("'skipped'")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS import_batch_items_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id INTEGER NOT NULL,
+        row_no INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'skipped')),
+        target_name TEXT NOT NULL DEFAULT '',
+        raw_data TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (batch_id) REFERENCES import_batches(id) ON DELETE CASCADE
+      );
+    `);
+    db.exec(`
+      INSERT INTO import_batch_items_new (
+        id, batch_id, row_no, status, target_name, raw_data, error_message, created_at
+      )
+      SELECT
+        id, batch_id, row_no, status, target_name, raw_data, error_message, created_at
+      FROM import_batch_items;
+    `);
+    db.exec('DROP TABLE import_batch_items;');
+    db.exec('ALTER TABLE import_batch_items_new RENAME TO import_batch_items;');
   }
 
   db.exec('PRAGMA foreign_keys = ON;');
@@ -316,7 +374,7 @@ function initSchema(db) {
     CREATE TABLE IF NOT EXISTS import_batches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       project_id INTEGER,
-      import_type TEXT NOT NULL CHECK(import_type IN ('entry', 'judge')),
+      import_type TEXT NOT NULL CHECK(import_type IN ('entry', 'judge', 'project_judge')),
       file_name TEXT NOT NULL,
       total_rows INTEGER NOT NULL DEFAULT 0,
       success_rows INTEGER NOT NULL DEFAULT 0,
@@ -332,7 +390,7 @@ function initSchema(db) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       batch_id INTEGER NOT NULL,
       row_no INTEGER NOT NULL,
-      status TEXT NOT NULL CHECK(status IN ('success', 'failed')),
+      status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'skipped')),
       target_name TEXT NOT NULL DEFAULT '',
       raw_data TEXT NOT NULL DEFAULT '',
       error_message TEXT NOT NULL DEFAULT '',

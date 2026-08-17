@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS result_adjustments (
 CREATE TABLE IF NOT EXISTS import_batches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER,
-  import_type TEXT NOT NULL CHECK (import_type IN ('entry', 'judge')),
+  import_type TEXT NOT NULL CHECK (import_type IN ('entry', 'judge', 'project_judge')),
   file_name TEXT NOT NULL,
   total_rows INTEGER NOT NULL DEFAULT 0,
   success_rows INTEGER NOT NULL DEFAULT 0,
@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS import_batch_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   batch_id INTEGER NOT NULL,
   row_no INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('success', 'failed')),
+  status TEXT NOT NULL CHECK (status IN ('success', 'failed', 'skipped')),
   target_name TEXT NOT NULL DEFAULT '',
   raw_data TEXT NOT NULL DEFAULT '',
   error_message TEXT NOT NULL DEFAULT '',

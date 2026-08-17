@@ -8,7 +8,8 @@ const { success, fail } = require('../utils/response');
 // POST /api/auth/login
 router.post('/login', (req, res) => {
   try {
-    const { username, password } = req.body;
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '').trim();
     const db = getDb();
 
     if (!username || !password) {

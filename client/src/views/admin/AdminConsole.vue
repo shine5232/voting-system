@@ -214,7 +214,27 @@
             </div>
 
             <div v-if="projectTab === 'projectJudges'" class="sub-panel">
-              <div class="sub-head"><strong>项目评委</strong><a-button @click="openBindForm()"><template #icon><UserAddOutlined /></template>绑定评委</a-button></div>
+              <div class="sub-head">
+                <strong>项目评委</strong>
+                <div class="row-actions">
+                  <input
+                    ref="projectJudgeImportInput"
+                    class="hidden-file"
+                    type="file"
+                    accept=".xlsx,.xls"
+                    @change="handleProjectJudgeImport"
+                  />
+                  <a-button @click="downloadProjectJudgeTemplate">
+                    <template #icon><DownloadOutlined /></template>
+                    下载导入模板
+                  </a-button>
+                  <a-button :loading="projectJudgeImporting" @click="triggerProjectJudgeImport">
+                    <template #icon><UploadOutlined /></template>
+                    导入评委
+                  </a-button>
+                  <a-button @click="openBindForm()"><template #icon><UserAddOutlined /></template>绑定评委</a-button>
+                </div>
+              </div>
               <a-table
                 row-key="id"
                 size="small"
@@ -532,6 +552,8 @@ const entryImportInput = ref(null);
 const entryImporting = ref(false);
 const judgeImportInput = ref(null);
 const judgeImporting = ref(false);
+const projectJudgeImportInput = ref(null);
+const projectJudgeImporting = ref(false);
 const projectQuery = reactive({ keyword: '', status: '', page: 1, pageSize: 100 });
 const judgeQuery = reactive({ keyword: '', status: '', page: 1, pageSize: 100 });
 const roleQuery = reactive({ keyword: '', status: '' });
@@ -852,16 +874,23 @@ function downloadBlob(response, fileName) {
 
 function showImportResult(title, result) {
   const failedItems = (result.items || []).filter((item) => item.status === 'failed');
+  const skippedItems = (result.items || []).filter((item) => item.status === 'skipped');
   const detail = failedItems.slice(0, 8).map((item) => {
     const rowText = `第 ${item.rowNo} 行`;
     return `${rowText}${item.targetName ? `（${item.targetName}）` : ''}：${item.errorMessage || '导入失败'}`;
+  }).join('\n');
+  const skippedDetail = skippedItems.slice(0, 8).map((item) => {
+    const rowText = `第 ${item.rowNo} 行`;
+    return `${rowText}${item.targetName ? `（${item.targetName}）` : ''}：${item.errorMessage || '已跳过'}`;
   }).join('\n');
   Modal.info({
     title,
     content: h('pre', { class: 'import-result' }, [
       `总行数：${result.totalRows || 0}`,
       `成功：${result.successRows || 0}`,
+      `跳过：${result.skippedRows || 0}`,
       `失败：${result.failedRows || 0}`,
+      skippedDetail ? `\n跳过明细：\n${skippedDetail}${skippedItems.length > 8 ? '\n...' : ''}` : '',
       detail ? `\n失败明细：\n${detail}${failedItems.length > 8 ? '\n...' : ''}` : ''
     ].filter(Boolean).join('\n')),
     okText: '知道了'
@@ -874,6 +903,10 @@ function triggerJudgeImport() {
 
 function triggerEntryImport() {
   entryImportInput.value?.click();
+}
+
+function triggerProjectJudgeImport() {
+  projectJudgeImportInput.value?.click();
 }
 
 function fileToBase64(file) {
@@ -932,6 +965,30 @@ async function handleEntryImport(event) {
   }
 }
 
+async function handleProjectJudgeImport(event) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  if (!selectedProjectId.value) {
+    message.error('请先选择项目');
+    return;
+  }
+
+  projectJudgeImporting.value = true;
+  try {
+    const fileBase64 = await fileToBase64(file);
+    const res = await adminApi.importProjectJudges(selectedProjectId.value, { fileName: file.name, fileBase64 });
+    const result = res.data.data || {};
+    await Promise.all([loadProjectJudges(), loadProjectDetail(), loadAllJudges()]);
+    message.success('导入完成');
+    showImportResult('项目评委导入结果', result);
+  } catch (err) {
+    message.error(err.response?.data?.message || err.message || '导入失败');
+  } finally {
+    projectJudgeImporting.value = false;
+  }
+}
+
 async function downloadEntryTemplate() {
   if (!selectedProjectId.value) {
     message.error('请先选择项目');
@@ -950,6 +1007,20 @@ async function downloadJudgeTemplate() {
   try {
     const res = await adminApi.downloadJudgeTemplate();
     downloadBlob(res, '评委导入模板.xlsx');
+  } catch (err) {
+    message.error(err.response?.data?.message || '模板下载失败');
+  }
+}
+
+async function downloadProjectJudgeTemplate() {
+  if (!selectedProjectId.value) {
+    message.error('请先选择项目');
+    return;
+  }
+  try {
+    const res = await adminApi.downloadProjectJudgeTemplate(selectedProjectId.value);
+    const projectName = selectedProject.value?.project_name || '项目评委';
+    downloadBlob(res, `${projectName}-项目评委绑定模板.xlsx`);
   } catch (err) {
     message.error(err.response?.data?.message || '模板下载失败');
   }

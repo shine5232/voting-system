@@ -79,6 +79,12 @@ export const adminApi = {
   listProjectJudges(projectId, params = {}) {
     return request.get(`/admin/projects/${projectId}/judges`, { params });
   },
+  importProjectJudges(projectId, data) {
+    return request.post(`/admin/projects/${projectId}/judges/import`, data);
+  },
+  downloadProjectJudgeTemplate(projectId) {
+    return request.get(`/admin/projects/${projectId}/judges/template`, { responseType: 'blob' });
+  },
   bindProjectJudge(projectId, data) {
     return request.post(`/admin/projects/${projectId}/judges/bind`, data);
   },
