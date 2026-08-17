@@ -11,7 +11,7 @@
       <div class="bs-meta">
         <div class="meta-item">
           <span class="meta-label">已投总票</span>
-          <span class="meta-value">{{ summary.totalVotes }}</span>
+          <span class="meta-value">{{ totalVotesText }}</span>
         </div>
         <div class="meta-sep"></div>
         <div class="meta-item">
@@ -155,6 +155,8 @@ const pageSubTitle = computed(() => {
   if (summary.value.project?.themeName) return summary.value.project.themeName;
   return isProjectMode.value ? '实时排行' : '实时投票排行';
 });
+
+const totalVotesText = computed(() => String(Math.round(Number(summary.value.totalVotes || 0))));
 
 const colorPairs = [
   ['#2563eb', '#3b82f6'],

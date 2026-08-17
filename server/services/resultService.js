@@ -42,6 +42,15 @@ function roundScore(value) {
   return Number(Number(value || 0).toFixed(2));
 }
 
+function sumRawEntryVotes(entryScores) {
+  return entryScores.reduce((sum, entry) => {
+    if (entry.groupScores) {
+      return sum + Object.values(entry.groupScores).reduce((groupSum, group) => groupSum + Number(group.rawTotal || 0), 0);
+    }
+    return sum + Number(entry.totalScore || 0);
+  }, 0);
+}
+
 function buildProjectRoleRows(judges) {
   const roleMap = new Map();
   for (const judge of judges) {
@@ -252,7 +261,7 @@ function buildProjectSummary(projectId) {
     entry.rank = index + 1;
   });
 
-  const totalVotes = roundScore(entryScores.reduce((sum, entry) => sum + Number(entry.adjustedTotalScore || 0), 0));
+  const totalVotes = sumRawEntryVotes(entryScores);
   const totalQuota = project.total_pool || 0;
   const judgeCount = judges.length;
   const entryCount = entries.length;
