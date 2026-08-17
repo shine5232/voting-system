@@ -27,12 +27,12 @@
       </div>
     </header>
 
-    <div class="bs-ranking">
+    <div class="bs-ranking" :class="{ 'one-column': !hasRightColumn }">
       <div class="chart-col chart-left">
         <v-chart :option="leftChartOption" autoresize />
       </div>
-      <div class="chart-divider"></div>
-      <div class="chart-col chart-right">
+      <div v-if="hasRightColumn" class="chart-divider"></div>
+      <div v-if="hasRightColumn" class="chart-col chart-right">
         <v-chart :option="rightChartOption" autoresize />
       </div>
     </div>
@@ -79,6 +79,8 @@ const summary = ref({
   executiveTotal: 0,
   entries: [],
   teams: [],
+  roleGroups: [],
+  weightedGroups: [],
   updatedAt: ''
 });
 const route = useRoute();
@@ -139,7 +141,8 @@ const sortedTeams = computed(() => {
     expertScore: isWeightedGroupMode.value ? (t.groupScores?.expert?.weightedScore || 0) : (t.totalScore || 0),
     executiveScore: isWeightedGroupMode.value ? (t.groupScores?.guest?.weightedScore || 0) : Math.max((t.adjustedTotalScore ?? t.totalScore ?? 0) - (t.totalScore || 0), 0),
     shareholderScore: isWeightedGroupMode.value ? (t.groupScores?.shareholder?.weightedScore || 0) : 0,
-    groupScores: t.groupScores || {}
+    groupScores: t.groupScores || {},
+    roleScores: t.roleScores || {}
   }));
   return [...(projectEntries.length ? projectEntries : legacyTeams)].sort((a, b) => b.totalScore - a.totalScore);
 });
@@ -161,17 +164,34 @@ const colorPairs = [
   ['#d97706', '#f59e0b'],
   ['#0891b2', '#06b6d4']
 ];
-const weightedSeriesDefs = computed(() => (summary.value.weightedGroups || [])
-  .filter((group) => Number(group.weight || 0) > 0)
+const projectRoleGroups = computed(() => {
+  const groups = isWeightedGroupMode.value ? (summary.value.weightedGroups || []) : (summary.value.roleGroups || []);
+  return groups.filter((group) => Number(group.judgeCount ?? 1) > 0);
+});
+const projectRoleSeriesDefs = computed(() => projectRoleGroups.value
   .map((group, index) => ({
-    name: `${group.roleName}贡献`,
+    name: `${group.roleName || group.roleCode}贡献`,
     roleCode: group.roleCode,
     from: colorPairs[index % colorPairs.length][0],
     to: colorPairs[index % colorPairs.length][1]
   })));
-const primaryLegend = computed(() => isWeightedGroupMode.value ? (weightedSeriesDefs.value[0]?.name || '角色贡献') : (isProjectMode.value ? '原始' : '专家'));
-const secondaryLegend = computed(() => isWeightedGroupMode.value ? (weightedSeriesDefs.value[1]?.name || '') : (isProjectMode.value ? '修正' : '股东'));
-const extraLegends = computed(() => isWeightedGroupMode.value ? weightedSeriesDefs.value.slice(2).map((item) => ({ name: item.name, color: item.to })) : []);
+const primaryLegend = computed(() => (isProjectMode.value && projectRoleSeriesDefs.value.length)
+  ? (projectRoleSeriesDefs.value[0]?.name || '角色贡献')
+  : (isProjectMode.value ? '原始' : '专家'));
+const secondaryLegend = computed(() => (isProjectMode.value && projectRoleSeriesDefs.value.length)
+  ? (projectRoleSeriesDefs.value[1]?.name || '')
+  : (isProjectMode.value ? '修正' : '股东'));
+const extraLegends = computed(() => (isProjectMode.value && projectRoleSeriesDefs.value.length)
+  ? projectRoleSeriesDefs.value.slice(2).map((item) => ({ name: item.name, color: item.to }))
+  : []);
+
+function getSeriesValue(team, item) {
+  if (!item.roleCode) return Number(team[item.field] || 0);
+  if (isWeightedGroupMode.value) {
+    return Number(team.groupScores?.[item.roleCode]?.weightedScore || 0);
+  }
+  return Number(team.roleScores?.[item.roleCode]?.adjustedTotal || 0);
+}
 
 function makeOption(teams) {
   const names = teams.map(t => {
@@ -179,7 +199,7 @@ function makeOption(teams) {
     const dev = t.subtitle ? ('  ' + t.subtitle) : '';
     return project + '\n' + dev;
   });
-  const seriesDefs = isWeightedGroupMode.value ? weightedSeriesDefs.value : [
+  const seriesDefs = isProjectMode.value && projectRoleSeriesDefs.value.length ? projectRoleSeriesDefs.value : [
     { name: primaryLegend.value, field: 'expertScore', from: '#2563eb', to: '#3b82f6' },
     { name: secondaryLegend.value, field: 'executiveScore', from: '#7c3aed', to: '#8b5cf6' }
   ];
@@ -197,7 +217,7 @@ function makeOption(teams) {
         const t = teams[idx];
         if (!t) return '';
         const lines = seriesDefs.map((item) => {
-          const value = item.roleCode ? t.groupScores?.[item.roleCode]?.weightedScore : t[item.field];
+          const value = getSeriesValue(t, item);
           return `<span>● ${item.name}：${Number(value || 0).toFixed(2)}</span>`;
         }).join('<br/>');
         return `<b style="font-size:13px">${t.title || ''}</b><br/>`
@@ -254,7 +274,7 @@ function makeOption(teams) {
       name: item.name,
       type: 'bar',
       stack: 'total',
-      data: teams.map(t => item.roleCode ? (t.groupScores?.[item.roleCode]?.weightedScore || 0) : t[item.field]).reverse(),
+      data: teams.map(t => getSeriesValue(t, item)).reverse(),
       itemStyle: {
         color: {
           type: 'linear', x: 0, y: 0, x2: 1, y2: 0,
@@ -285,15 +305,22 @@ function makeOption(teams) {
   };
 }
 
+const columnSplitIndex = computed(() => {
+  const total = sortedTeams.value.length;
+  return total > 10 ? Math.ceil(total / 2) : total;
+});
+
+const hasRightColumn = computed(() => sortedTeams.value.length > 10);
+
 const leftChartOption = computed(() => {
   const all = sortedTeams.value;
-  const left = all.slice(0, 15);
+  const left = all.slice(0, columnSplitIndex.value);
   return makeOption(left);
 });
 
 const rightChartOption = computed(() => {
   const all = sortedTeams.value;
-  const right = all.slice(15, 30);
+  const right = all.slice(columnSplitIndex.value);
   return makeOption(right);
 });
 

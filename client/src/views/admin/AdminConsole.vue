@@ -224,7 +224,10 @@
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'role'">{{ record.role_name || judgeRoleText(record.project_role) }}</template>
-                  <template v-else-if="column.key === 'progress'">{{ record.used_quota }}/{{ record.quota }}</template>
+                  <template v-else-if="column.key === 'progress'">
+                    {{ record.used_quota }}/{{ record.quota }}
+                    <small v-if="record.single_entry_no_limit">单项不限</small>
+                  </template>
                   <template v-else-if="column.key === 'status'">{{ commonStatusText(record.status) }}</template>
                   <template v-else-if="column.key === 'actions'">
                     <div class="table-actions">
@@ -268,8 +271,10 @@
       <section v-if="section === 'judges'" class="panel">
         <div class="panel-head">
           <div class="filters">
-            <input v-model="judgeQuery.keyword" placeholder="搜索账号/姓名/部门" @keyup.enter="loadJudges" />
-            <select v-model="judgeQuery.status" @change="loadJudges"><option value="">全部</option><option value="active">启用</option><option value="disabled">停用</option></select>
+            <input v-model="judgeQuery.keyword" placeholder="搜索账号/姓名/部门" @keyup.enter="searchJudges" />
+            <select v-model="judgeQuery.status" @change="searchJudges"><option value="">全部</option><option value="active">启用</option><option value="disabled">停用</option></select>
+            <a-button @click="searchJudges">搜索</a-button>
+            <a-button @click="resetJudgeSearch">重置</a-button>
           </div>
           <div class="row-actions">
             <input
@@ -298,7 +303,8 @@
           size="small"
           :columns="judgeColumns"
           :data-source="judges"
-          :pagination="tablePagination"
+          :pagination="judgePagination"
+          @change="handleJudgeTableChange"
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'">{{ commonStatusText(record.status) }}</template>
@@ -371,7 +377,7 @@
 
         <div v-if="modal.type === 'project'" class="form-grid">
           <label><span>项目名称</span><input v-model="projectForm.projectName" required /></label>
-          <label><span>比赛主题</span><input v-model="projectForm.themeName" required /></label>
+          <label><span>比赛主题</span><input v-model="projectForm.themeName" /></label>
           <label><span>模式</span><select v-model="projectForm.voteMode"><option value="vote">投票</option><option value="score">评分</option><option value="weighted_group">加权分组投票</option></select></label>
           <label>
             <span>开始时间</span>
@@ -433,7 +439,11 @@
               <option v-for="role in activeJudgeRoles" :key="role.role_code" :value="role.role_code">{{ role.role_name }}</option>
             </select>
           </label>
-          <label><span>配额</span><input v-model.number="bindForm.quota" type="number" :disabled="selectedProject?.vote_mode === 'weighted_group'" /></label>
+          <label><span>配额</span><input v-model.number="bindForm.quota" type="number" /></label>
+          <label v-if="selectedProject?.vote_mode === 'weighted_group'" class="check">
+            <input v-model="bindForm.singleEntryNoLimit" type="checkbox" />
+            单项不限
+          </label>
           <label><span>状态</span><select v-model="bindForm.status"><option value="active">启用</option><option value="disabled">停用</option></select></label>
         </div>
 
@@ -512,6 +522,7 @@ const selectedProjectId = ref(0);
 const selectedProject = ref(null);
 const entries = ref([]);
 const judges = ref([]);
+const allJudges = ref([]);
 const judgeRoles = ref([]);
 const projectJudges = ref([]);
 const logs = ref([]);
@@ -548,6 +559,15 @@ const tablePagination = {
   showTotal: (total) => `共 ${total} 条`
 };
 
+const judgePagination = reactive({
+  current: 1,
+  pageSize: 100,
+  total: 0,
+  showSizeChanger: true,
+  pageSizeOptions: ['20', '50', '100', '200'],
+  showTotal: (total) => `共 ${total} 条`
+});
+
 const entryColumns = [
   { title: '排序', dataIndex: 'sort_order', width: 90 },
   { title: '作品', key: 'entry', dataIndex: 'entry_name' },
@@ -562,7 +582,7 @@ const projectJudgeColumns = [
   { title: '部门', dataIndex: 'department_name', width: 150 },
   { title: '角色', key: 'role', width: 120 },
   { title: '配额', dataIndex: 'quota', width: 90 },
-  { title: '进度', key: 'progress', width: 100 },
+  { title: '进度', key: 'progress', width: 120 },
   { title: '状态', key: 'status', width: 90 },
   { title: '操作', key: 'actions', width: 180 }
 ];
@@ -642,7 +662,7 @@ const weightedGroups = computed(() => weightedRuleRoles.value.map((role) => ({
   quota: Number(role.default_quota || 0),
   weightText: `${Number(ruleForm.roleWeights?.[role.role_code] ?? 0)}%`
 })));
-const judgeSelectOptions = computed(() => judges.value.map((judge) => ({
+const judgeSelectOptions = computed(() => allJudges.value.map((judge) => ({
   value: judge.id,
   label: `${judge.real_name || '-'}（${judge.username || '-'}）${judge.department_name ? ` - ${judge.department_name}` : ''}`
 })));
@@ -964,7 +984,7 @@ async function loadProjectTab() {
     await loadJudgeRoles({ activeOnly: true });
     await loadRule();
   }
-  if (projectTab.value === 'projectJudges') await Promise.all([loadJudges(), loadJudgeRoles(), loadProjectJudges()]);
+  if (projectTab.value === 'projectJudges') await Promise.all([loadAllJudges(), loadJudgeRoles(), loadProjectJudges()]);
   if (projectTab.value === 'results') await loadResults();
 }
 
@@ -996,9 +1016,52 @@ async function loadRule() {
   });
 }
 
-async function loadJudges(params = judgeQuery) {
-  const res = await adminApi.listJudges(params);
-  judges.value = res.data.data.list || [];
+async function loadJudges(params = {}) {
+  const next = {
+    ...judgeQuery,
+    page: judgePagination.current,
+    pageSize: judgePagination.pageSize,
+    ...params
+  };
+  const requestParams = {
+    keyword: String(next.keyword || '').trim(),
+    status: next.status || '',
+    page: Number(next.page || 1),
+    pageSize: Number(next.pageSize || 100)
+  };
+  judgeQuery.keyword = requestParams.keyword;
+  judgeQuery.status = requestParams.status;
+  judgeQuery.page = requestParams.page;
+  judgeQuery.pageSize = requestParams.pageSize;
+  const res = await adminApi.listJudges(requestParams);
+  const data = res.data.data || {};
+  judges.value = data.list || [];
+  const pagination = data.pagination || {};
+  judgePagination.current = Number(pagination.page || judgeQuery.page || 1);
+  judgePagination.pageSize = Number(pagination.pageSize || judgeQuery.pageSize || 100);
+  judgePagination.total = Number(pagination.total || 0);
+}
+
+async function loadAllJudges() {
+  const res = await adminApi.listJudges({ page: 1, pageSize: 10000, status: 'active' });
+  allJudges.value = res.data.data.list || [];
+}
+
+function searchJudges() {
+  loadJudges({ page: 1 });
+}
+
+function resetJudgeSearch() {
+  judgeQuery.keyword = '';
+  judgeQuery.status = '';
+  loadJudges({ page: 1 });
+}
+
+function handleJudgeTableChange(pagination) {
+  loadJudges({
+    page: pagination.current,
+    pageSize: pagination.pageSize
+  });
 }
 
 async function loadJudgeRoles(params = roleQuery) {
@@ -1094,7 +1157,7 @@ function openRoleForm(role) {
 }
 
 async function openBindForm(binding) {
-  await Promise.all([loadJudges({ page: 1, pageSize: 10000 }), loadJudgeRoles({ activeOnly: true })]);
+  await Promise.all([loadAllJudges(), loadJudgeRoles({ activeOnly: true })]);
   const defaultRole = selectedProject.value?.vote_mode === WEIGHTED_GROUP_MODE
     ? (activeJudgeRoles.value[0]?.role_code || 'normal')
     : 'normal';
@@ -1104,9 +1167,10 @@ async function openBindForm(binding) {
   modal.editingId = binding?.id || 0;
   assignForm(bindForm, {
     id: binding?.id || 0,
-    judgeId: binding?.judge_id || judges.value[0]?.id || 0,
+    judgeId: binding?.judge_id || allJudges.value[0]?.id || 0,
     projectRole: roleCode,
-    quota: Number(selectedProject.value?.vote_mode === WEIGHTED_GROUP_MODE ? (role?.default_quota || 0) : (binding?.quota || role?.default_quota || 0)),
+    quota: Number(binding?.quota ?? role?.default_quota ?? 0),
+    singleEntryNoLimit: !!binding?.single_entry_no_limit,
     status: binding?.status || 'active'
   });
 }
@@ -1116,6 +1180,16 @@ function applyRoleQuota() {
   if (role) {
     bindForm.quota = role.default_quota;
   }
+}
+
+function buildProjectJudgePayload() {
+  return {
+    judgeId: Number(bindForm.judgeId || 0),
+    projectRole: bindForm.projectRole || 'normal',
+    quota: Number(bindForm.quota ?? 0),
+    singleEntryNoLimit: !!bindForm.singleEntryNoLimit,
+    status: bindForm.status === 'disabled' ? 'disabled' : 'active'
+  };
 }
 
 function closeModal() {
@@ -1146,8 +1220,9 @@ async function submitModal() {
       await loadJudges();
     }
     if (modal.type === 'bind') {
-      if (modal.editingId) await adminApi.updateProjectJudge(modal.editingId, bindForm);
-      else await adminApi.bindProjectJudge(selectedProjectId.value, bindForm);
+      const payload = buildProjectJudgePayload();
+      if (modal.editingId) await adminApi.updateProjectJudge(modal.editingId, payload);
+      else await adminApi.bindProjectJudge(selectedProjectId.value, payload);
       await Promise.all([loadProjectJudges(), loadProjectDetail()]);
     }
     if (modal.type === 'role') {

@@ -122,9 +122,12 @@ function assertCanSubmit(project) {
 
 function validateVoteItems(projectId, judgeId, projectJudge, rule, items, voteMode = 'vote') {
   const db = getDb();
-  const singleEntryMax = voteMode === WEIGHTED_GROUP_MODE
-    ? getSingleEntryMaxVotes(projectJudge.quota, rule)
-    : Number(rule.single_entry_max_votes || 0);
+  let singleEntryMax = Number(rule.single_entry_max_votes || 0);
+  if (voteMode === WEIGHTED_GROUP_MODE) {
+    singleEntryMax = Number(projectJudge.single_entry_no_limit || 0)
+      ? 0
+      : getSingleEntryMaxVotes(projectJudge.quota, rule);
+  }
   for (const item of items) {
     if (!item.entryId) throw new Error('作品不能为空');
     if (!Number.isInteger(item.scoreValue) || item.scoreValue < 0) {

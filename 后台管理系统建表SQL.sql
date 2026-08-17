@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS project_judges (
   judge_id INTEGER NOT NULL,
   project_role TEXT NOT NULL DEFAULT 'judge',
   quota INTEGER NOT NULL DEFAULT 0,
+  single_entry_no_limit INTEGER NOT NULL DEFAULT 0,
   used_quota INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
   finished_flag INTEGER NOT NULL DEFAULT 0,
@@ -183,4 +184,3 @@ CREATE INDEX IF NOT EXISTS idx_adjust_project_judge_entry ON result_adjustments(
 CREATE INDEX IF NOT EXISTS idx_logs_admin_created ON operation_logs(admin_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_batches_project_created ON import_batches(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_batch_items_batch_row ON import_batch_items(batch_id, row_no);
-

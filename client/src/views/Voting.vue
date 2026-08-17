@@ -163,11 +163,13 @@ const judgeRoleLabel = computed(() => projectJudge.value?.role_name || judgeRole
 const judgeName = computed(() => userStore.user?.realName || userStore.username || '评委');
 const isScoreMode = computed(() => project.value?.vote_mode === 'score');
 const isWeightedGroupMode = computed(() => project.value?.vote_mode === 'weighted_group');
+const isSingleEntryUnlimited = computed(() => isWeightedGroupMode.value && !!Number(projectJudge.value?.single_entry_no_limit || 0));
 const minScore = computed(() => Number(rule.value?.score_min ?? 0));
 const maxScore = computed(() => Number(rule.value?.score_max ?? 0));
 const totalQuota = computed(() => Number(projectJudge.value?.quota ?? 0));
 const voteEntryMax = computed(() => {
   if (isWeightedGroupMode.value) {
+    if (isSingleEntryUnlimited.value) return 0;
     const ratio = Number(rule.value?.single_entry_max_ratio ?? 0.2);
     return Math.floor(totalQuota.value * ratio);
   }
@@ -220,7 +222,9 @@ const ruleHint = computed(() => {
     return `评分规则：整数分，范围 ${minScore.value}-${maxScore.value}，${rule.value?.must_score_all_entries ? '需完成全部作品' : '可部分评分'}`;
   }
   if (isWeightedGroupMode.value) {
-    return `加权分组投票：按角色组内归一化后加权计算，单作品最多 ${voteEntryMax.value} 票，需用完本人 ${totalQuota.value} 票`;
+    return isSingleEntryUnlimited.value
+      ? `加权分组投票：按角色组内归一化后加权计算，单作品不限制上限，需用完本人 ${totalQuota.value} 票`
+      : `加权分组投票：按角色组内归一化后加权计算，单作品最多 ${voteEntryMax.value} 票，需用完本人 ${totalQuota.value} 票`;
   }
   const maxText = voteEntryMax.value > 0 ? `，单作品最多 ${voteEntryMax.value} 票` : '';
   return `投票规则：必须用完总票数${maxText}${rule.value?.must_use_all_votes ? '，不允许留票' : ''}`;

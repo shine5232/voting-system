@@ -42,6 +42,58 @@ function roundScore(value) {
   return Number(Number(value || 0).toFixed(2));
 }
 
+function buildProjectRoleRows(judges) {
+  const roleMap = new Map();
+  for (const judge of judges) {
+    const roleCode = String(judge.project_role || '').trim();
+    if (!roleCode) continue;
+    if (!roleMap.has(roleCode)) {
+      roleMap.set(roleCode, {
+        role_code: roleCode,
+        role_name: judge.role_name || roleCode,
+        default_quota: Number(judge.default_quota || 0),
+        sort_order: Number(judge.role_sort_order || 0),
+        judgeCount: 0
+      });
+    }
+    roleMap.get(roleCode).judgeCount++;
+  }
+
+  return Array.from(roleMap.values()).sort((a, b) => (
+    Number(a.sort_order || 0) - Number(b.sort_order || 0)
+    || String(a.role_name || '').localeCompare(String(b.role_name || ''), 'zh-Hans-CN')
+    || String(a.role_code || '').localeCompare(String(b.role_code || ''))
+  ));
+}
+
+function buildRoleSummaryRows(roleRows, weightedGroups = []) {
+  const weightedMap = new Map(weightedGroups.map((group) => [group.roleCode, group]));
+  return roleRows.map((role) => {
+    const weighted = weightedMap.get(role.role_code);
+    return {
+      roleCode: role.role_code,
+      roleName: role.role_name,
+      defaultQuota: Number(role.default_quota || 0),
+      judgeCount: Number(role.judgeCount || 0),
+      weight: weighted ? roundScore(Number(weighted.weight || 0) * 100) : 0
+    };
+  });
+}
+
+function createEmptyRoleScores(roleRows) {
+  const roleScores = {};
+  for (const role of roleRows) {
+    roleScores[role.role_code] = {
+      roleCode: role.role_code,
+      roleName: role.role_name,
+      judgeCount: Number(role.judgeCount || 0),
+      rawTotal: 0,
+      adjustedTotal: 0
+    };
+  }
+  return roleScores;
+}
+
 function buildWeightedEntryScores({ entries, judges, recordRows, adjustments, rule, groups }) {
   const recordMap = new Map();
   for (const row of recordRows) {
@@ -128,19 +180,23 @@ function buildProjectSummary(projectId) {
     ORDER BY sort_order ASC, id ASC
   `).all(projectId);
   const judges = db.prepare(`
-    SELECT pj.judge_id, j.username, j.real_name, pj.project_role, jr.role_name, pj.quota, pj.used_quota
+    SELECT
+      pj.judge_id,
+      j.username,
+      j.real_name,
+      pj.project_role,
+      jr.role_name,
+      jr.default_quota,
+      jr.sort_order as role_sort_order,
+      pj.quota,
+      pj.used_quota
     FROM project_judges pj
     JOIN judges j ON j.id = pj.judge_id
     LEFT JOIN judge_roles jr ON jr.role_code = pj.project_role AND jr.deleted_at IS NULL
     WHERE pj.project_id = ? AND pj.status = 'active'
       AND j.status = 'active' AND j.deleted_at IS NULL
   `).all(projectId);
-  const roleRows = db.prepare(`
-    SELECT role_code, role_name, default_quota
-    FROM judge_roles
-    WHERE status = 'active' AND deleted_at IS NULL
-    ORDER BY sort_order ASC, id ASC
-  `).all();
+  const roleRows = buildProjectRoleRows(judges);
   const weightedGroups = buildWeightedGroups(rule, roleRows);
 
   const adjustments = getLatestAdjustmentsMap(projectId);
@@ -160,12 +216,22 @@ function buildProjectSummary(projectId) {
   }) : entries.map((entry) => {
     let totalScore = 0;
     let adjustedTotalScore = 0;
+    const roleScores = createEmptyRoleScores(roleRows);
     for (const judge of judges) {
       const record = recordRows.find((row) => Number(row.judge_id) === Number(judge.judge_id) && Number(row.entry_id) === Number(entry.id));
       const raw = record ? Number(record.score_value) : 0;
       totalScore += raw;
       const adjusted = adjustments.get(`${judge.judge_id}-${entry.id}`);
-      adjustedTotalScore += adjusted ? Number(adjusted.adjusted_value) : raw;
+      const effective = adjusted ? Number(adjusted.adjusted_value) : raw;
+      adjustedTotalScore += effective;
+      if (roleScores[judge.project_role]) {
+        roleScores[judge.project_role].rawTotal += raw;
+        roleScores[judge.project_role].adjustedTotal += effective;
+      }
+    }
+    for (const score of Object.values(roleScores)) {
+      score.rawTotal = roundScore(score.rawTotal);
+      score.adjustedTotal = roundScore(score.adjustedTotal);
     }
     return {
       entryId: entry.id,
@@ -176,6 +242,7 @@ function buildProjectSummary(projectId) {
       sortOrder: entry.sort_order,
       totalScore,
       adjustedTotalScore,
+      roleScores,
       rank: 0
     };
   });
@@ -207,10 +274,12 @@ function buildProjectSummary(projectId) {
     judgeCount,
     entryCount,
     entries: entryScores,
+    roleGroups: buildRoleSummaryRows(roleRows, weightedGroups),
     weightedGroups: project.vote_mode === WEIGHTED_GROUP_MODE ? weightedGroups.map((group) => ({
       roleCode: group.roleCode,
       roleName: group.roleName,
       defaultQuota: group.defaultQuota,
+      judgeCount: roleRows.find((role) => role.role_code === group.roleCode)?.judgeCount || 0,
       weight: roundScore(Number(group.weight || 0) * 100)
     })) : [],
     updatedAt: new Date().toISOString()

@@ -2,7 +2,19 @@ const { getDb } = require('../db');
 const { getProjectDetail, recalculateProjectPool } = require('./projectService');
 const { getJudge } = require('./judgeService');
 const { getJudgeRoleByCode } = require('./judgeRoleService');
-const { WEIGHTED_GROUP_MODE } = require('./weightedGroupRule');
+
+function normalizeFlag(value) {
+  if (value === undefined || value === null || value === '') {
+    return 0;
+  }
+  if (value === true || value === 1 || value === '1' || value === 'true' || value === 'yes' || value === 'on') {
+    return 1;
+  }
+  if (value === false || value === 0 || value === '0' || value === 'false' || value === 'no' || value === 'off') {
+    return 0;
+  }
+  return Number(Boolean(value));
+}
 
 function normalizeProjectJudgePayload(payload) {
   const judgeId = Number(payload.judgeId ?? payload.judge_id);
@@ -17,6 +29,7 @@ function normalizeProjectJudgePayload(payload) {
     judgeId,
     projectRole: String(payload.projectRole ?? payload.project_role ?? payload.评委角色 ?? payload.项目角色 ?? 'normal').trim() || 'normal',
     quota,
+    singleEntryNoLimit: normalizeFlag(payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? payload.singleEntryUnlimited ?? payload.single_entry_unlimited),
     status: payload.status === 'disabled' ? 'disabled' : 'active'
   };
 }
@@ -118,22 +131,21 @@ function bindJudge(projectId, payload) {
   if (!role || role.status !== 'active') {
     throw new Error('评委角色不存在或已停用');
   }
-  const quota = project.vote_mode === WEIGHTED_GROUP_MODE
-    ? Number(role.default_quota || 0)
-    : payload.quota === undefined || payload.quota === null || payload.quota === ''
+  const quota = payload.quota === undefined || payload.quota === null || payload.quota === ''
     ? Number(role.default_quota || 0)
     : normalized.quota;
 
   const result = db.prepare(`
     INSERT INTO project_judges (
-      project_id, judge_id, project_role, quota, used_quota, status,
+      project_id, judge_id, project_role, quota, single_entry_no_limit, used_quota, status,
       finished_flag, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
+    ) VALUES (?, ?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
   `).run(
     projectId,
     normalized.judgeId,
     normalized.projectRole,
     quota,
+    normalized.singleEntryNoLimit,
     normalized.status
   );
   recalculateProjectPool(projectId);
@@ -155,26 +167,37 @@ function updateProjectJudge(projectJudgeId, payload) {
     throw new Error('当前状态不允许修改项目评委');
   }
 
-  const projectRole = String(payload.projectRole ?? payload.project_role ?? before.project_role ?? 'normal').trim() || 'normal';
+  const normalized = {
+    ...normalizeProjectJudgePayload({
+      judgeId: before.judge_id,
+      projectRole: payload.projectRole ?? payload.project_role ?? before.project_role,
+      quota: payload.quota ?? before.quota,
+      singleEntryNoLimit: payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? before.single_entry_no_limit,
+      status: payload.status ?? before.status
+    })
+  };
+  const projectRole = normalized.projectRole;
   const role = getJudgeRoleByCode(projectRole);
   if (!role || role.status !== 'active') {
     throw new Error('评委角色不存在或已停用');
   }
-  const quota = project.vote_mode === WEIGHTED_GROUP_MODE
-    ? Number(role.default_quota || 0)
-    : payload.quota === undefined || payload.quota === null || payload.quota === ''
-    ? Number(role.default_quota || 0)
-    : Number(payload.quota ?? before.quota);
+  const quota = payload.quota === undefined || payload.quota === null || payload.quota === ''
+    ? Number((before.quota ?? role.default_quota) || 0)
+    : normalized.quota;
   if (quota < 0) {
     throw new Error('配额不能小于 0');
   }
-  const status = payload.status === 'disabled' ? 'disabled' : 'active';
+  const singleEntryNoLimitValue = payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? payload.singleEntryUnlimited ?? payload.single_entry_unlimited;
+  const singleEntryNoLimit = singleEntryNoLimitValue === undefined
+    ? Number(before.single_entry_no_limit || 0)
+    : normalized.singleEntryNoLimit;
+  const status = normalized.status;
 
   db.prepare(`
     UPDATE project_judges
-    SET project_role = ?, quota = ?, status = ?, updated_at = datetime('now', 'localtime')
+    SET project_role = ?, quota = ?, single_entry_no_limit = ?, status = ?, updated_at = datetime('now', 'localtime')
     WHERE id = ?
-  `).run(projectRole, quota, status, projectJudgeId);
+  `).run(projectRole, quota, singleEntryNoLimit, status, projectJudgeId);
   refreshJudgeUsage(before.project_id, before.judge_id);
   recalculateProjectPool(before.project_id);
   db.save();

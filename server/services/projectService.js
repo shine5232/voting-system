@@ -85,14 +85,14 @@ function createProject(payload, adminId) {
   const db = getDb();
   const nowSql = "datetime('now', 'localtime')";
   const projectName = payload.projectName?.trim();
-  const themeName = payload.themeName?.trim();
+  const themeName = payload.themeName?.trim() || '';
   const voteMode = payload.voteMode;
   const description = payload.description || '';
   const startAt = payload.startAt || null;
   const endAt = payload.endAt || null;
 
-  if (!projectName || !themeName) {
-    throw new Error('项目名称和比赛主题不能为空');
+  if (!projectName) {
+    throw new Error('项目名称不能为空');
   }
   if (!VOTE_MODES.includes(voteMode)) {
     throw new Error('投票模式无效');
@@ -147,14 +147,14 @@ function updateProject(projectId, payload) {
   }
 
   const projectName = payload.projectName?.trim();
-  const themeName = payload.themeName?.trim();
+  const themeName = payload.themeName?.trim() || '';
   const voteMode = payload.voteMode;
   const description = payload.description || '';
   const startAt = payload.startAt || null;
   const endAt = payload.endAt || null;
 
-  if (!projectName || !themeName) {
-    throw new Error('项目名称和比赛主题不能为空');
+  if (!projectName) {
+    throw new Error('项目名称不能为空');
   }
   if (!VOTE_MODES.includes(voteMode)) {
     throw new Error('投票模式无效');

@@ -59,6 +59,7 @@ function rebuildWeightedModeTables(db) {
     || !existingRuleColumns.includes('group_weight_guest')
     || !existingRuleColumns.includes('group_weight_shareholder')
     || !existingRuleColumns.includes('group_weights_json');
+  const projectJudgeColumns = db.prepare('PRAGMA table_info(project_judges)').all().map((row) => row.name);
 
   if (projectTableNeedsRebuild) {
     db.exec(`
@@ -145,6 +146,12 @@ function rebuildWeightedModeTables(db) {
     `);
     db.exec('DROP TABLE project_rules;');
     db.exec('ALTER TABLE project_rules_new RENAME TO project_rules;');
+  }
+
+  if (!projectJudgeColumns.includes('single_entry_no_limit')) {
+    try {
+      db.exec('ALTER TABLE project_judges ADD COLUMN single_entry_no_limit INTEGER NOT NULL DEFAULT 0;');
+    } catch (err) {}
   }
 
   db.exec('PRAGMA foreign_keys = ON;');
@@ -259,6 +266,7 @@ function initSchema(db) {
       judge_id INTEGER NOT NULL,
       project_role TEXT NOT NULL DEFAULT 'judge',
       quota INTEGER NOT NULL DEFAULT 0,
+      single_entry_no_limit INTEGER NOT NULL DEFAULT 0,
       used_quota INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled')),
       finished_flag INTEGER NOT NULL DEFAULT 0,

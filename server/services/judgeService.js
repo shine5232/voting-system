@@ -25,16 +25,18 @@ function normalizeJudgePayload(payload) {
 
 function listJudges({ keyword = '', status = '', page = 1, pageSize = 20 } = {}) {
   const db = getDb();
+  const normalizedKeyword = String(keyword || '').trim();
+  const normalizedStatus = String(status || '').trim();
   const where = ['deleted_at IS NULL'];
   const params = [];
 
-  if (keyword) {
+  if (normalizedKeyword) {
     where.push('(username LIKE ? OR real_name LIKE ? OR department_name LIKE ? OR phone LIKE ?)');
-    params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
+    params.push(`%${normalizedKeyword}%`, `%${normalizedKeyword}%`, `%${normalizedKeyword}%`, `%${normalizedKeyword}%`);
   }
-  if (status) {
+  if (normalizedStatus) {
     where.push('status = ?');
-    params.push(status);
+    params.push(normalizedStatus);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -206,6 +208,17 @@ function importJudges(payload, adminId) {
         status, remark, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
     `);
+    const findJudgeByUsername = db.prepare(`
+      SELECT id, username, deleted_at
+      FROM judges
+      WHERE username = ?
+    `);
+    const restoreJudge = db.prepare(`
+      UPDATE judges
+      SET password_hash = ?, real_name = ?, phone = ?, department_name = ?,
+          status = ?, remark = ?, deleted_at = NULL, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `);
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
@@ -215,15 +228,32 @@ function importJudges(payload, adminId) {
         if (!judge.rawPassword) {
           throw new Error('密码不能为空');
         }
-        insertJudge.run(
-          judge.username,
-          bcrypt.hashSync(judge.rawPassword, 10),
-          judge.realName,
-          judge.phone,
-          judge.departmentName,
-          judge.status,
-          judge.remark
-        );
+        const passwordHash = bcrypt.hashSync(judge.rawPassword, 10);
+        const existed = findJudgeByUsername.get(judge.username);
+        if (existed && !existed.deleted_at) {
+          throw new Error('账号已存在');
+        }
+        if (existed?.deleted_at) {
+          restoreJudge.run(
+            passwordHash,
+            judge.realName,
+            judge.phone,
+            judge.departmentName,
+            judge.status,
+            judge.remark,
+            existed.id
+          );
+        } else {
+          insertJudge.run(
+            judge.username,
+            passwordHash,
+            judge.realName,
+            judge.phone,
+            judge.departmentName,
+            judge.status,
+            judge.remark
+          );
+        }
         successRows++;
         items.push({ rowNo, status: 'success', targetName: judge.username, rawData: { ...row, 密码: undefined, password: undefined }, errorMessage: '' });
       } catch (err) {
