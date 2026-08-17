@@ -108,8 +108,9 @@ function createProject(payload, adminId) {
     INSERT INTO project_rules (
       project_id, vote_mode, score_min, score_max, must_score_all_entries,
       must_use_all_votes, allow_draft_save, allow_modify_before_end,
-      single_entry_max_votes, created_at, updated_at
-    ) VALUES (?, ?, 0, 100, 1, 1, 1, 1, 0, ${nowSql}, ${nowSql})
+      single_entry_max_votes, allow_negative_votes, negative_vote_quota,
+      created_at, updated_at
+    ) VALUES (?, ?, 0, 100, 1, 1, 1, 1, 0, ?, ?, ${nowSql}, ${nowSql})
   `);
 
   const tx = db.transaction((data) => {
@@ -122,7 +123,7 @@ function createProject(payload, adminId) {
       data.endAt
     );
     const projectId = projectResult.lastInsertRowid;
-    insertRule.run(projectId, data.voteMode);
+    insertRule.run(projectId, data.voteMode, 0, data.voteMode === 'vote' ? 3 : 0);
     return projectId;
   });
 

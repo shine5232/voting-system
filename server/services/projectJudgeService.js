@@ -166,7 +166,7 @@ function getProjectJudge(projectJudgeId) {
 function refreshJudgeUsage(projectId, judgeId) {
   const db = getDb();
   const row = db.prepare(`
-    SELECT COALESCE(SUM(score_value), 0) as used
+    SELECT COALESCE(SUM(CASE WHEN score_value > 0 THEN score_value ELSE 0 END), 0) as used
     FROM evaluation_records
     WHERE project_id = ? AND judge_id = ?
   `).get(projectId, judgeId);

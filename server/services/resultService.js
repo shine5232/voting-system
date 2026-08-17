@@ -224,23 +224,31 @@ function buildProjectSummary(projectId) {
     groups: weightedGroups
   }) : entries.map((entry) => {
     let totalScore = 0;
+    let positiveTotalScore = 0;
+    let negativeTotalScore = 0;
     let adjustedTotalScore = 0;
     const roleScores = createEmptyRoleScores(roleRows);
     for (const judge of judges) {
       const record = recordRows.find((row) => Number(row.judge_id) === Number(judge.judge_id) && Number(row.entry_id) === Number(entry.id));
       const raw = record ? Number(record.score_value) : 0;
       totalScore += raw;
+      if (raw > 0) positiveTotalScore += raw;
+      if (raw < 0) negativeTotalScore += raw;
       const adjusted = adjustments.get(`${judge.judge_id}-${entry.id}`);
       const effective = adjusted ? Number(adjusted.adjusted_value) : raw;
       adjustedTotalScore += effective;
       if (roleScores[judge.project_role]) {
         roleScores[judge.project_role].rawTotal += raw;
         roleScores[judge.project_role].adjustedTotal += effective;
+        roleScores[judge.project_role].positiveTotal = Number(roleScores[judge.project_role].positiveTotal || 0) + (raw > 0 ? raw : 0);
+        roleScores[judge.project_role].negativeTotal = Number(roleScores[judge.project_role].negativeTotal || 0) + (raw < 0 ? raw : 0);
       }
     }
     for (const score of Object.values(roleScores)) {
       score.rawTotal = roundScore(score.rawTotal);
       score.adjustedTotal = roundScore(score.adjustedTotal);
+      score.positiveTotal = roundScore(score.positiveTotal);
+      score.negativeTotal = roundScore(score.negativeTotal);
     }
     return {
       entryId: entry.id,
@@ -250,6 +258,8 @@ function buildProjectSummary(projectId) {
       leaderName: entry.leader_name,
       sortOrder: entry.sort_order,
       totalScore,
+      positiveTotalScore,
+      negativeTotalScore,
       adjustedTotalScore,
       roleScores,
       rank: 0

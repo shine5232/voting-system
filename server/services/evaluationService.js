@@ -123,6 +123,8 @@ function assertCanSubmit(project) {
 function validateVoteItems(projectId, judgeId, projectJudge, rule, items, voteMode = 'vote') {
   const db = getDb();
   let singleEntryMax = Number(rule.single_entry_max_votes || 0);
+  const allowNegativeVotes = voteMode === 'vote' && Number(rule.allow_negative_votes || 0) === 1;
+  const negativeVoteQuota = allowNegativeVotes ? Number(rule.negative_vote_quota || 0) : 0;
   if (voteMode === WEIGHTED_GROUP_MODE) {
     singleEntryMax = Number(projectJudge.single_entry_no_limit || 0)
       ? 0
@@ -130,8 +132,14 @@ function validateVoteItems(projectId, judgeId, projectJudge, rule, items, voteMo
   }
   for (const item of items) {
     if (!item.entryId) throw new Error('作品不能为空');
-    if (!Number.isInteger(item.scoreValue) || item.scoreValue < 0) {
+    if (!Number.isInteger(item.scoreValue)) {
+      throw new Error('票数必须为整数');
+    }
+    if (!allowNegativeVotes && item.scoreValue < 0) {
       throw new Error('票数必须为非负整数');
+    }
+    if (allowNegativeVotes && item.scoreValue < -negativeVoteQuota) {
+      throw new Error(`单作品最多可投 ${negativeVoteQuota} 张负票`);
     }
     if (singleEntryMax > 0 && item.scoreValue > singleEntryMax) {
       throw new Error(`单作品最多可投 ${singleEntryMax} 票`);
@@ -149,9 +157,14 @@ function validateVoteItems(projectId, judgeId, projectJudge, rule, items, voteMo
   for (const item of items) {
     scoreMap.set(item.entryId, item.scoreValue);
   }
-  const total = Array.from(scoreMap.values()).reduce((sum, value) => sum + value, 0);
-  if (total > projectJudge.quota) {
+  const values = Array.from(scoreMap.values());
+  const positiveTotal = values.reduce((sum, value) => sum + (value > 0 ? value : 0), 0);
+  const negativeTotal = values.reduce((sum, value) => sum + (value < 0 ? Math.abs(value) : 0), 0);
+  if (positiveTotal > projectJudge.quota) {
     throw new Error(`超出额度，最多可分配 ${projectJudge.quota} 票`);
+  }
+  if (negativeTotal > negativeVoteQuota) {
+    throw new Error(`负票超出额度，最多可分配 ${negativeVoteQuota} 张负票`);
   }
 }
 
@@ -189,7 +202,7 @@ function refreshFinishedFlag(projectId, judgeId) {
     WHERE er.project_id = ? AND er.judge_id = ? AND e.status = 'active'
   `).get(projectId, judgeId).total;
   const used = db.prepare(`
-    SELECT COALESCE(SUM(score_value), 0) as total
+    SELECT COALESCE(SUM(CASE WHEN score_value > 0 THEN score_value ELSE 0 END), 0) as total
     FROM evaluation_records
     WHERE project_id = ? AND judge_id = ?
   `).get(projectId, judgeId).total;

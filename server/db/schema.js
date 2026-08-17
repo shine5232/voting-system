@@ -60,7 +60,9 @@ function rebuildWeightedModeTables(db) {
     || !existingRuleColumns.includes('group_weight_expert')
     || !existingRuleColumns.includes('group_weight_guest')
     || !existingRuleColumns.includes('group_weight_shareholder')
-    || !existingRuleColumns.includes('group_weights_json');
+    || !existingRuleColumns.includes('group_weights_json')
+    || !existingRuleColumns.includes('allow_negative_votes')
+    || !existingRuleColumns.includes('negative_vote_quota');
   const projectJudgeColumns = db.prepare('PRAGMA table_info(project_judges)').all().map((row) => row.name);
 
   if (projectTableNeedsRebuild) {
@@ -112,6 +114,8 @@ function rebuildWeightedModeTables(db) {
         allow_modify_before_end INTEGER NOT NULL DEFAULT 1,
         single_entry_max_votes INTEGER NOT NULL DEFAULT 0,
         single_entry_max_ratio REAL NOT NULL DEFAULT 0.2,
+        allow_negative_votes INTEGER NOT NULL DEFAULT 0,
+        negative_vote_quota INTEGER NOT NULL DEFAULT 0,
         group_weight_expert REAL NOT NULL DEFAULT 0.5,
         group_weight_guest REAL NOT NULL DEFAULT 0.3,
         group_weight_shareholder REAL NOT NULL DEFAULT 0.2,
@@ -127,11 +131,14 @@ function rebuildWeightedModeTables(db) {
     const hasGuestWeight = ruleColumns.includes('group_weight_guest');
     const hasShareholderWeight = ruleColumns.includes('group_weight_shareholder');
     const hasGroupWeightsJson = ruleColumns.includes('group_weights_json');
+    const hasAllowNegativeVotes = ruleColumns.includes('allow_negative_votes');
+    const hasNegativeVoteQuota = ruleColumns.includes('negative_vote_quota');
     db.exec(`
       INSERT INTO project_rules_new (
         id, project_id, vote_mode, score_min, score_max, must_score_all_entries,
         must_use_all_votes, allow_draft_save, allow_modify_before_end, single_entry_max_votes,
-        single_entry_max_ratio, group_weight_expert, group_weight_guest, group_weight_shareholder,
+        single_entry_max_ratio, allow_negative_votes, negative_vote_quota,
+        group_weight_expert, group_weight_guest, group_weight_shareholder,
         group_weights_json,
         created_at, updated_at
       )
@@ -139,6 +146,8 @@ function rebuildWeightedModeTables(db) {
         id, project_id, vote_mode, score_min, score_max, must_score_all_entries,
         must_use_all_votes, allow_draft_save, allow_modify_before_end, single_entry_max_votes,
         ${hasRatio ? 'COALESCE(single_entry_max_ratio, 0.2)' : '0.2'},
+        ${hasAllowNegativeVotes ? 'COALESCE(allow_negative_votes, 0)' : '0'},
+        ${hasNegativeVoteQuota ? 'COALESCE(negative_vote_quota, 0)' : '0'},
         ${hasExpertWeight ? 'COALESCE(group_weight_expert, 0.5)' : '0.5'},
         ${hasGuestWeight ? 'COALESCE(group_weight_guest, 0.3)' : '0.3'},
         ${hasShareholderWeight ? 'COALESCE(group_weight_shareholder, 0.2)' : '0.2'},
@@ -260,6 +269,8 @@ function initSchema(db) {
       allow_modify_before_end INTEGER NOT NULL DEFAULT 1,
       single_entry_max_votes INTEGER NOT NULL DEFAULT 0,
       single_entry_max_ratio REAL NOT NULL DEFAULT 0.2,
+      allow_negative_votes INTEGER NOT NULL DEFAULT 0,
+      negative_vote_quota INTEGER NOT NULL DEFAULT 0,
       group_weight_expert REAL NOT NULL DEFAULT 0.5,
       group_weight_guest REAL NOT NULL DEFAULT 0.3,
       group_weight_shareholder REAL NOT NULL DEFAULT 0.2,

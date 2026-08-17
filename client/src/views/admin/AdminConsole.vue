@@ -195,6 +195,8 @@
                 <label v-if="ruleForm.voteMode === 'score'"><span>评分下限</span><input v-model.number="ruleForm.scoreMin" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'score'"><span>评分上限</span><input v-model.number="ruleForm.scoreMax" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'vote'"><span>单作品票数上限</span><input v-model.number="ruleForm.singleEntryMaxVotes" type="number" /></label>
+                <label v-if="ruleForm.voteMode === 'vote'" class="check"><input v-model="ruleForm.allowNegativeVotes" type="checkbox" /> 允许负票</label>
+                <label v-if="ruleForm.voteMode === 'vote' && ruleForm.allowNegativeVotes"><span>每人负票额度</span><input v-model.number="ruleForm.negativeVoteQuota" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'weighted_group'"><span>单作品上限比例(%)</span><input v-model.number="ruleForm.singleEntryMaxPercent" type="number" /></label>
                 <template v-if="ruleForm.voteMode === 'weighted_group'">
                   <label v-for="role in weightedRuleRoles" :key="role.role_code">
@@ -1081,6 +1083,8 @@ async function loadRule() {
     allowDraftSave: !!rule.allow_draft_save,
     allowModifyBeforeEnd: !!rule.allow_modify_before_end,
     singleEntryMaxVotes: Number(rule.single_entry_max_votes ?? 0),
+    allowNegativeVotes: !!rule.allow_negative_votes,
+    negativeVoteQuota: Number(rule.negative_vote_quota ?? 3),
     singleEntryMaxRatio: Number(rule.single_entry_max_ratio ?? 0.2),
     singleEntryMaxPercent: Number(((rule.single_entry_max_ratio ?? 0.2) * 100).toFixed(2)),
     roleWeights

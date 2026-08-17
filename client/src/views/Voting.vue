@@ -26,6 +26,9 @@
           <span class="sep">/</span>
           <span class="total">{{ progressTotal }}</span>
         </div>
+        <div v-if="allowNegativeVotes" class="negative-quota">
+          负票已用 <strong>{{ negativeVoteUsed }}</strong> / {{ negativeVoteQuota }}
+        </div>
         <div class="quota-bar">
           <div class="quota-bar-fill" :style="{ width: barWidth + '%' }"></div>
         </div>
@@ -63,8 +66,8 @@
                 class="score-input"
                 :value="scores[entry.id] ?? 0"
                 @input="setValue(entry.id, $event)"
-                :min="minScore"
-                :max="maxScore"
+                :min="inputMin"
+                :max="inputMax"
                 :disabled="!canEdit"
               />
             </div>
@@ -164,8 +167,12 @@ const judgeName = computed(() => userStore.user?.realName || userStore.username 
 const isScoreMode = computed(() => project.value?.vote_mode === 'score');
 const isWeightedGroupMode = computed(() => project.value?.vote_mode === 'weighted_group');
 const isSingleEntryUnlimited = computed(() => isWeightedGroupMode.value && !!Number(projectJudge.value?.single_entry_no_limit || 0));
+const allowNegativeVotes = computed(() => !isScoreMode.value && !isWeightedGroupMode.value && Number(rule.value?.allow_negative_votes || 0) === 1);
+const negativeVoteQuota = computed(() => allowNegativeVotes.value ? Number(rule.value?.negative_vote_quota || 0) : 0);
 const minScore = computed(() => Number(rule.value?.score_min ?? 0));
 const maxScore = computed(() => Number(rule.value?.score_max ?? 0));
+const inputMin = computed(() => (allowNegativeVotes.value ? -negativeVoteQuota.value : minScore.value));
+const inputMax = computed(() => (isScoreMode.value ? maxScore.value : totalQuota.value));
 const totalQuota = computed(() => Number(projectJudge.value?.quota ?? 0));
 const voteEntryMax = computed(() => {
   if (isWeightedGroupMode.value) {
@@ -177,7 +184,17 @@ const voteEntryMax = computed(() => {
 });
 
 const currentTotal = computed(() => {
-  return entries.value.reduce((sum, entry) => sum + Number(scores[entry.id] || 0), 0);
+  return entries.value.reduce((sum, entry) => {
+    const value = Number(scores[entry.id] || 0);
+    return sum + (isScoreMode.value ? value : Math.max(value, 0));
+  }, 0);
+});
+
+const negativeVoteUsed = computed(() => {
+  return entries.value.reduce((sum, entry) => {
+    const value = Number(scores[entry.id] || 0);
+    return sum + (value < 0 ? Math.abs(value) : 0);
+  }, 0);
 });
 
 const scoredCount = computed(() => {
@@ -227,7 +244,8 @@ const ruleHint = computed(() => {
       : `加权分组投票：按角色组内归一化后加权计算，单作品最多 ${voteEntryMax.value} 票，需用完本人 ${totalQuota.value} 票`;
   }
   const maxText = voteEntryMax.value > 0 ? `，单作品最多 ${voteEntryMax.value} 票` : '';
-  return `投票规则：必须用完总票数${maxText}${rule.value?.must_use_all_votes ? '，不允许留票' : ''}`;
+  const negativeText = allowNegativeVotes.value ? `，可额外投 ${negativeVoteQuota.value} 张负票` : '';
+  return `投票规则：必须用完总票数${maxText}${negativeText}${rule.value?.must_use_all_votes ? '，不允许留票' : ''}`;
 });
 
 const quotaStatus = computed(() => {
@@ -250,14 +268,27 @@ function getMaxAllowed(entryId) {
   if (isScoreMode.value) {
     return maxScore.value;
   }
-  const current = Number(scores[entryId] || 0);
+  const current = Math.max(Number(scores[entryId] || 0), 0);
   const otherTotal = currentTotal.value - current;
   const quotaCap = Math.max(totalQuota.value - otherTotal, 0);
   return voteEntryMax.value > 0 ? Math.min(voteEntryMax.value, quotaCap) : quotaCap;
 }
 
+function getMinAllowed(entryId) {
+  if (isScoreMode.value) {
+    return minScore.value;
+  }
+  if (!allowNegativeVotes.value) {
+    return 0;
+  }
+  const current = Number(scores[entryId] || 0);
+  const currentNegative = current < 0 ? Math.abs(current) : 0;
+  const otherNegativeTotal = negativeVoteUsed.value - currentNegative;
+  return -Math.max(negativeVoteQuota.value - otherNegativeTotal, 0);
+}
+
 function clampValue(entryId, value) {
-  const min = isScoreMode.value ? minScore.value : 0;
+  const min = getMinAllowed(entryId);
   const max = getMaxAllowed(entryId);
   const next = Number.isFinite(value) ? Math.trunc(value) : 0;
   return Math.min(Math.max(next, min), max);
@@ -471,6 +502,12 @@ onUnmounted(() => {
 .quota-value .used { color: var(--accent-brand); }
 .quota-value .sep { color: var(--text-muted); margin: 0 4px; font-weight: 600; }
 .quota-value .total { color: var(--text-primary); }
+.negative-quota {
+  margin: -4px 0 10px;
+  color: var(--accent-red);
+  font-size: 12px;
+  font-weight: 700;
+}
 
 .quota-bar {
   height: 6px;
