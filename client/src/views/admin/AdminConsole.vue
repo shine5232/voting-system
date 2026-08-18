@@ -108,10 +108,19 @@
                   <template #icon><DeleteOutlined /></template>
                   删除
                 </a-button>
-                <a-button @click="confirmAction('确认状态流转', `确认将项目状态流转为「${nextStatusLabel(selectedProject.status, true)}」？`, () => changeStatus(nextStatus(selectedProject.status)))" :disabled="!nextStatus(selectedProject.status)">
-                  <template #icon><SwapOutlined /></template>
-                  {{ nextStatusLabel(selectedProject.status) }}
-                </a-button>
+                <select
+                  class="status-select"
+                  :value="selectedProject.status"
+                  @change="requestStatusChange($event)"
+                >
+                  <option
+                    v-for="status in projectStatusOptions"
+                    :key="status.value"
+                    :value="status.value"
+                  >
+                    {{ status.label }}
+                  </option>
+                </select>
               </div>
             </div>
 
@@ -247,9 +256,10 @@
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'role'">{{ record.role_name || judgeRoleText(record.project_role) }}</template>
                   <template v-else-if="column.key === 'progress'">
-                    {{ record.used_quota }}/{{ record.quota }}
+                    <div>{{ record.used_quota }}/{{ record.quota }}</div>
                     <small v-if="record.single_entry_no_limit">单项不限</small>
                   </template>
+                  <template v-else-if="column.key === 'negativeProgress'">{{ record.negative_used_quota || 0 }}/{{ record.negative_vote_quota || 0 }}</template>
                   <template v-else-if="column.key === 'status'">{{ commonStatusText(record.status) }}</template>
                   <template v-else-if="column.key === 'actions'">
                     <div class="table-actions">
@@ -265,6 +275,7 @@
               <div class="sub-head">
                 <strong>实时结果</strong>
                 <div class="result-actions">
+                  <a-button :href="`/votedetail/${selectedProjectId}`" target="_blank"><template #icon><FileTextOutlined /></template>投票明细</a-button>
                   <a-button @click="confirmAction('确认锁榜', '锁榜后将进入结果锁定状态，确认继续？', lockResults)"><template #icon><LockOutlined /></template>锁榜</a-button>
                   <a-button type="primary" @click="confirmAction('确认发布结果', '发布后结果不可回滚，确认继续？', publishResults)"><template #icon><SendOutlined /></template>发布</a-button>
                 </div>
@@ -524,7 +535,6 @@ import {
   SaveOutlined,
   SendOutlined,
   StopOutlined,
-  SwapOutlined,
   TeamOutlined,
   UserAddOutlined,
   UploadOutlined,
@@ -577,6 +587,15 @@ const projectTabs = [
   { key: 'results', label: '结果', icon: TrophyOutlined }
 ];
 
+const projectStatusOptions = [
+  { value: 'draft', label: '草稿' },
+  { value: 'ready', label: '待开始' },
+  { value: 'voting', label: '投票中' },
+  { value: 'ended', label: '已结束' },
+  { value: 'locked', label: '已锁定' },
+  { value: 'published', label: '已发布' }
+];
+
 const tablePagination = {
   pageSize: 100,
   showSizeChanger: false,
@@ -605,8 +624,8 @@ const projectJudgeColumns = [
   { title: '姓名', dataIndex: 'real_name', width: 120 },
   { title: '部门', dataIndex: 'department_name', width: 150 },
   { title: '角色', key: 'role', width: 120 },
-  { title: '配额', dataIndex: 'quota', width: 90 },
-  { title: '进度', key: 'progress', width: 120 },
+  { title: '正票进度', key: 'progress', width: 120 },
+  { title: '负票进度', key: 'negativeProgress', width: 100 },
   { title: '状态', key: 'status', width: 90 },
   { title: '操作', key: 'actions', width: 180 }
 ];
@@ -766,15 +785,6 @@ function targetText(target) {
     project_judge: '项目评委',
     project_rule: '项目规则'
   }[target] || target;
-}
-
-function nextStatus(status) {
-  return { draft: 'ready', ready: 'voting', voting: 'ended', ended: 'locked', locked: 'published' }[status] || '';
-}
-
-function nextStatusLabel(status, targetOnly = false) {
-  if (targetOnly) return statusText(nextStatus(status));
-  return { draft: '设为待开始', ready: '开始投票', voting: '结束投票', ended: '锁榜', locked: '发布' }[status] || '无后续状态';
 }
 
 function filterJudgeOption(input, option) {
@@ -1336,6 +1346,17 @@ async function changeStatus(status) {
   } catch (err) {
     message.error(err.response?.data?.message || '状态更新失败');
   }
+}
+
+function requestStatusChange(event) {
+  const status = event.target.value;
+  event.target.value = selectedProject.value?.status || '';
+  if (!status || status === selectedProject.value?.status) return;
+  confirmAction(
+    '确认修改项目状态',
+    `确认将项目状态修改为「${statusText(status)}」？`,
+    () => changeStatus(status)
+  );
 }
 
 async function deleteProject() {

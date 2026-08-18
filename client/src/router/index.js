@@ -9,6 +9,7 @@ const routes = [
   { path: '/bigscreen', name: 'BigScreen', component: () => import('../views/BigScreen.vue') },
   { path: '/bigscreen/:projectId', name: 'ProjectBigScreen', component: () => import('../views/BigScreen.vue') },
   { path: '/votedetail', name: 'VoteDetail', component: () => import('../views/VoteDetail.vue') },
+  { path: '/votedetail/:projectId', name: 'ProjectVoteDetail', component: () => import('../views/VoteDetail.vue') },
   { path: '/admin/login', name: 'AdminLogin', component: () => import('../views/admin/AdminLogin.vue') },
   { path: '/admin', name: 'AdminConsole', component: () => import('../views/admin/AdminConsole.vue'), meta: { requiresAdminAuth: true } }
 ];

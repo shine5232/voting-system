@@ -136,10 +136,18 @@ function listProjectJudges(projectId, { keyword = '', status = '' } = {}) {
       j.phone,
       j.department_name,
       jr.role_name,
-      jr.default_quota
+      jr.default_quota,
+      COALESCE((
+        SELECT SUM(CASE WHEN er.score_value < 0 THEN ABS(er.score_value) ELSE 0 END)
+        FROM evaluation_records er
+        WHERE er.project_id = pj.project_id AND er.judge_id = pj.judge_id
+      ), 0) as negative_used_quota,
+      COALESCE(pr.allow_negative_votes, 0) as allow_negative_votes,
+      COALESCE(pr.negative_vote_quota, 0) as negative_vote_quota
     FROM project_judges pj
     JOIN judges j ON j.id = pj.judge_id
     LEFT JOIN judge_roles jr ON jr.role_code = pj.project_role AND jr.deleted_at IS NULL
+    LEFT JOIN project_rules pr ON pr.project_id = pj.project_id
     WHERE ${where.join(' AND ')}
     ORDER BY pj.created_at DESC, pj.id DESC
   `).all(...params);
@@ -170,13 +178,26 @@ function refreshJudgeUsage(projectId, judgeId) {
     FROM evaluation_records
     WHERE project_id = ? AND judge_id = ?
   `).get(projectId, judgeId);
+  const negativeRow = db.prepare(`
+    SELECT COALESCE(SUM(CASE WHEN score_value < 0 THEN ABS(score_value) ELSE 0 END), 0) as used
+    FROM evaluation_records
+    WHERE project_id = ? AND judge_id = ?
+  `).get(projectId, judgeId);
+  const rule = db.prepare(`
+    SELECT allow_negative_votes, negative_vote_quota
+    FROM project_rules
+    WHERE project_id = ?
+  `).get(projectId);
   const binding = db.prepare(`
     SELECT id, quota FROM project_judges
     WHERE project_id = ? AND judge_id = ?
   `).get(projectId, judgeId);
   if (!binding) return 0;
 
-  const finishedFlag = binding.quota > 0 && row.used === binding.quota ? 1 : 0;
+  const positiveFinished = Number(row.used || 0) === Number(binding.quota || 0);
+  const negativeFinished = !Number(rule?.allow_negative_votes || 0)
+    || Number(negativeRow.used || 0) === Number(rule?.negative_vote_quota || 0);
+  const finishedFlag = positiveFinished && negativeFinished ? 1 : 0;
   db.prepare(`
     UPDATE project_judges
     SET used_quota = ?, finished_flag = ?, updated_at = datetime('now', 'localtime')

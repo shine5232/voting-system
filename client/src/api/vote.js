@@ -22,7 +22,8 @@ export const voteApi = {
   getProjectSummary(projectId) {
     return request.get(`/projects/${projectId}/results/summary`);
   },
-  getVoteDetail() {
-    return request.get('/result/vote-detail');
+  getVoteDetail(projectId = 0) {
+    const params = projectId ? { projectId } : {};
+    return request.get('/result/vote-detail', { params });
   }
 };

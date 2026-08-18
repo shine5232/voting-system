@@ -5,7 +5,7 @@
         <span class="brand-dot"></span>
         LIVE EVENT
       </div>
-      <h1 class="hero-title">AI技能点亮分享沙龙</h1>
+      <h1 class="hero-title">方片投票系统</h1>
       <p class="hero-subtitle">投票系统</p>
     </div>
 

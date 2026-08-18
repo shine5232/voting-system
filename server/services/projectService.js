@@ -192,15 +192,12 @@ function changeProjectStatus(projectId, nextStatus) {
   if (!project) {
     throw new Error('项目不存在');
   }
-  const allowed = {
-    draft: ['ready', 'voting'],
-    ready: ['voting', 'draft'],
-    voting: ['ended'],
-    ended: ['locked'],
-    locked: ['published']
-  };
-  if (!allowed[project.status] || !allowed[project.status].includes(nextStatus)) {
+  const statuses = ['draft', 'ready', 'voting', 'ended', 'locked', 'published'];
+  if (!statuses.includes(nextStatus)) {
     throw new Error('状态流转不合法');
+  }
+  if (nextStatus === project.status) {
+    return getProjectDetail(projectId);
   }
 
   if (nextStatus === 'voting') {
@@ -224,13 +221,11 @@ function changeProjectStatus(projectId, nextStatus) {
     WHERE id = ?
   `).run(nextStatus, projectId);
 
-  if (nextStatus === 'published') {
-    db.prepare(`
-      UPDATE projects
-      SET result_status = 'published', updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(projectId);
-  }
+  db.prepare(`
+    UPDATE projects
+    SET result_status = ?, updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(nextStatus === 'published' ? 'published' : 'unpublished', projectId);
 
   return getProjectDetail(projectId);
 }

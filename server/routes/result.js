@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { getDb } = require('../db');
 const { success, fail } = require('../utils/response');
+const { buildProjectDetail } = require('../services/resultService');
 
 function buildSummary() {
   const db = getDb();
@@ -65,6 +66,11 @@ router.get('/summary', (req, res) => {
 // GET /api/result/vote-detail
 router.get('/vote-detail', (req, res) => {
   try {
+    const projectId = Number(req.query.projectId || req.query.project_id || 0);
+    if (projectId) {
+      return res.json(success(buildProjectDetail(projectId)));
+    }
+
     const db = getDb();
     const judges = db.prepare('SELECT id, username, role, quota FROM users WHERE role != \'admin\' ORDER BY CASE WHEN role = \'expert\' THEN 0 ELSE 1 END, id').all();
     const teams = db.prepare('SELECT id, project_name, team_name, entry_order FROM teams ORDER BY CASE WHEN entry_order IS NOT NULL THEN 0 ELSE 1 END, entry_order ASC, id ASC').all();

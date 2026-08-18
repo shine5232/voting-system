@@ -1,9 +1,12 @@
 <template>
   <div class="detail-page">
     <header class="detail-header">
-      <h1 class="page-title">投票明细</h1>
+      <h1 class="page-title">{{ projectTitle }}</h1>
       <div class="header-actions">
-        <span class="stat-text">评委 {{ judges.length }} 人 · 项目 {{ teams.length }} 个</span>
+        <span class="stat-text">评委 {{ judges.length }} 人 · 作品 {{ entries.length }} 个</span>
+        <button class="export-button" type="button" :disabled="loading || !judges.length" @click="exportExcel">
+          导出Excel
+        </button>
       </div>
     </header>
 
@@ -17,24 +20,44 @@
           <tr>
             <th class="col-judge sticky-left">评委</th>
             <th class="col-role">角色</th>
-            <th v-for="team in teams" :key="team.id" class="col-team" :title="team.projectName">
-              {{ team.entryOrder ? '(' + team.entryOrder + ')' : '' }}{{ team.projectName }}
+            <th v-for="entry in entries" :key="entry.id" class="col-team" :title="entry.entry_name || entry.projectName">
+              {{ entry.sort_order || entry.entryOrder ? '(' + (entry.sort_order || entry.entryOrder) + ')' : '' }}{{ entry.entry_name || entry.projectName }}
             </th>
-            <th class="col-used">已投</th>
+            <th class="col-used">正票</th>
+            <th class="col-used negative">负票</th>
+            <th class="col-used">净票</th>
             <th class="col-quota">配额</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="judge in judges" :key="judge.userId">
-            <td class="sticky-left">{{ judge.username }}</td>
-            <td :class="judge.role === 'expert' ? 'tag-expert' : 'tag-exec'">
-              {{ judge.role === 'expert' ? '专家' : '股东' }}
+          <tr v-for="judge in judges" :key="judge.projectJudgeId || judge.userId">
+            <td class="sticky-left">{{ judge.real_name || judge.username }}</td>
+            <td class="tag-role">
+              {{ judge.role_name || roleText(judge.project_role || judge.role) }}
             </td>
-            <td v-for="team in teams" :key="team.id" :class="{ 'cell-voted': judge.votes[team.id] > 0 }">
-              {{ judge.votes[team.id] || '' }}
+            <td
+              v-for="entry in entries"
+              :key="entry.id"
+              :class="{ 'cell-voted': voteValue(judge, entry.id) > 0, 'cell-negative': voteValue(judge, entry.id) < 0 }"
+            >
+              {{ voteDisplay(judge, entry.id) }}
             </td>
-            <td class="col-used">{{ judge.used }}</td>
+            <td class="col-used">{{ judge.positiveUsed ?? judge.used ?? 0 }}</td>
+            <td class="col-used negative">{{ judge.negativeUsed ? '-' + judge.negativeUsed : '' }}</td>
+            <td class="col-used">{{ judge.netUsed ?? judge.used ?? 0 }}</td>
             <td class="col-quota">{{ judge.quota }}</td>
+          </tr>
+          <tr v-if="entryTotals.length" class="total-row">
+            <td class="sticky-left">作品合计</td>
+            <td>净票</td>
+            <td v-for="entry in entries" :key="entry.id">
+              <div>{{ totalFor(entry.id)?.netTotal ?? 0 }}</div>
+              <small>正 {{ totalFor(entry.id)?.positiveTotal ?? 0 }} / 负 {{ totalFor(entry.id)?.negativeTotal ?? 0 }}</small>
+            </td>
+            <td>{{ totalPositive }}</td>
+            <td class="negative">{{ totalNegative }}</td>
+            <td>{{ totalNet }}</td>
+            <td></td>
           </tr>
         </tbody>
       </table>
@@ -47,19 +70,124 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import { voteApi } from '../api/vote';
 
 const judges = ref([]);
-const teams = ref([]);
+const entries = ref([]);
+const project = ref(null);
+const entryTotals = ref([]);
 const loading = ref(true);
+const route = useRoute();
+const projectId = computed(() => Number(route.params.projectId || route.query.projectId || 0));
+const projectTitle = computed(() => project.value?.project_name ? `${project.value.project_name}投票明细` : '投票明细');
+
+const totalPositive = computed(() => judges.value.reduce((sum, judge) => sum + Number(judge.positiveUsed ?? judge.used ?? 0), 0));
+const totalNegative = computed(() => judges.value.reduce((sum, judge) => sum - Number(judge.negativeUsed || 0), 0));
+const totalNet = computed(() => totalPositive.value + totalNegative.value);
+
+function roleText(role) {
+  return { expert: '专家', guest: '高管', shareholder: '股东', normal: '普通评委', special: '特别评委', executive: '股东' }[role] || role || '-';
+}
+
+function voteValue(judge, entryId) {
+  const value = judge.votes?.[entryId];
+  if (value && typeof value === 'object') {
+    return Number(value.raw ?? value.effective ?? 0);
+  }
+  return Number(value || 0);
+}
+
+function voteDisplay(judge, entryId) {
+  const value = voteValue(judge, entryId);
+  return value === 0 ? '' : value;
+}
+
+function totalFor(entryId) {
+  return entryTotals.value.find((item) => Number(item.entryId) === Number(entryId));
+}
+
+function entryTitle(entry) {
+  const order = entry.sort_order || entry.entryOrder;
+  const name = entry.entry_name || entry.projectName || '';
+  return `${order ? `(${order})` : ''}${name}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeFileName(value) {
+  return String(value || '投票明细').replace(/[\\/:*?"<>|]/g, '_');
+}
+
+function downloadBlob(blob, fileName) {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+}
+
+function exportExcel() {
+  const headers = ['评委', '角色', ...entries.value.map(entryTitle), '正票', '负票', '净票', '配额'];
+  const rows = judges.value.map((judge) => [
+    judge.real_name || judge.username || '',
+    judge.role_name || roleText(judge.project_role || judge.role),
+    ...entries.value.map((entry) => voteDisplay(judge, entry.id)),
+    judge.positiveUsed ?? judge.used ?? 0,
+    judge.negativeUsed ? `-${judge.negativeUsed}` : '',
+    judge.netUsed ?? judge.used ?? 0,
+    judge.quota ?? ''
+  ]);
+
+  if (entryTotals.value.length) {
+    rows.push([
+      '作品合计',
+      '净票',
+      ...entries.value.map((entry) => {
+        const total = totalFor(entry.id) || {};
+        return `净 ${total.netTotal ?? 0} / 正 ${total.positiveTotal ?? 0} / 负 ${total.negativeTotal ?? 0}`;
+      }),
+      totalPositive.value,
+      totalNegative.value,
+      totalNet.value,
+      ''
+    ]);
+  }
+
+  const tableHtml = `
+    <table border="1">
+      <thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead>
+      <tbody>
+        ${rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}
+      </tbody>
+    </table>
+  `;
+  const workbook = `<!doctype html><html><head><meta charset="UTF-8"></head><body>${tableHtml}</body></html>`;
+  const blob = new Blob([workbook], { type: 'application/vnd.ms-excel;charset=utf-8' });
+  const fileName = `${safeFileName(project.value?.project_name || '投票明细')}-投票明细.xls`;
+  downloadBlob(blob, fileName);
+}
 
 onMounted(async () => {
   try {
-    const res = await voteApi.getVoteDetail();
+    const res = await voteApi.getVoteDetail(projectId.value);
     if (res.data.success) {
-      judges.value = res.data.data.judges;
-      teams.value = res.data.data.teams;
+      const data = res.data.data || {};
+      project.value = data.project || null;
+      judges.value = data.judges || [];
+      entries.value = data.entries || data.teams || [];
+      entryTotals.value = data.entryTotals || [];
     }
   } catch (err) {
     console.error('加载投票明细失败:', err);
@@ -74,6 +202,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  width: 100vw;
   overflow: hidden;
   padding: 16px;
   color: var(--text-primary);
@@ -83,16 +212,44 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   flex-shrink: 0;
   margin-bottom: 12px;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 .stat-text {
   font-size: 12px;
   color: var(--text-secondary);
   font-weight: 600;
 }
+.export-button {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--accent-brand);
+  border-radius: 6px;
+  background: var(--accent-brand);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.export-button:hover:not(:disabled) {
+  background: var(--accent-brand-light);
+  border-color: var(--accent-brand-light);
+}
+.export-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .table-wrapper {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   overflow: auto;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
@@ -100,6 +257,8 @@ onMounted(async () => {
   box-shadow: var(--shadow-card);
 }
 .detail-table {
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 12px;
   white-space: nowrap;
@@ -161,12 +320,7 @@ onMounted(async () => {
 thead .sticky-left {
   background: #fafafa;
 }
-.tag-expert {
-  color: #0097b2;
-  font-size: 11px;
-  font-weight: 700;
-}
-.tag-exec {
+.tag-role {
   color: #7c3aed;
   font-size: 11px;
   font-weight: 700;
@@ -176,6 +330,23 @@ thead .sticky-left {
   font-family: var(--font-display);
   font-weight: 700;
   font-size: 14px;
+}
+.cell-negative,
+.negative {
+  color: var(--accent-red);
+  font-family: var(--font-display);
+  font-weight: 800;
+}
+.total-row td {
+  background: #fff7ed;
+  font-weight: 800;
+}
+.total-row small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  margin-top: 2px;
 }
 .detail-footer {
   text-align: center;

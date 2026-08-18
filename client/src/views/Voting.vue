@@ -106,6 +106,7 @@ const toastVisible = ref(false);
 const toastMsg = ref('');
 let toastTimer = null;
 const saveTimers = {};
+const defaultDocumentTitle = '方片投票系统';
 
 function showPageToast(msg) {
   toastMsg.value = msg;
@@ -196,6 +197,7 @@ const negativeVoteUsed = computed(() => {
     return sum + (value < 0 ? Math.abs(value) : 0);
   }, 0);
 });
+const negativeVoteRemaining = computed(() => Math.max(negativeVoteQuota.value - negativeVoteUsed.value, 0));
 
 const scoredCount = computed(() => {
   return savedEntryIds.value.size;
@@ -230,6 +232,10 @@ const progressHint = computed(() => {
     return `还需评分 ${entries.value.length - scoredCount.value} 个作品`;
   }
   if (!totalQuota.value) return '未配置配额';
+  if (allowNegativeVotes.value && negativeVoteRemaining.value > 0) {
+    if (remainingQuota.value === 0) return `还需投 ${negativeVoteRemaining.value} 张负票`;
+    return `还需分配 ${remainingQuota.value} 张正票，负票还差 ${negativeVoteRemaining.value} 张`;
+  }
   if (remainingQuota.value === 0) return '配额已用完';
   return `还需分配 ${remainingQuota.value} 票`;
 });
@@ -244,7 +250,7 @@ const ruleHint = computed(() => {
       : `加权分组投票：按角色组内归一化后加权计算，单作品最多 ${voteEntryMax.value} 票，需用完本人 ${totalQuota.value} 票`;
   }
   const maxText = voteEntryMax.value > 0 ? `，单作品最多 ${voteEntryMax.value} 票` : '';
-  const negativeText = allowNegativeVotes.value ? `，可额外投 ${negativeVoteQuota.value} 张负票` : '';
+  const negativeText = allowNegativeVotes.value ? `，负票必须投满 ${negativeVoteQuota.value} 张` : '';
   return `投票规则：必须用完总票数${maxText}${negativeText}${rule.value?.must_use_all_votes ? '，不允许留票' : ''}`;
 });
 
@@ -255,7 +261,7 @@ const quotaStatus = computed(() => {
     return 'status-progress';
   }
   if (!canEdit.value) return 'status-muted';
-  if (remainingQuota.value > 0) return 'status-progress';
+  if (remainingQuota.value > 0 || (allowNegativeVotes.value && negativeVoteRemaining.value > 0)) return 'status-progress';
   return 'status-done';
 });
 
@@ -374,12 +380,16 @@ async function loadProject() {
 }
 
 watch(projectId, loadProject);
+watch(projectName, (name) => {
+  document.title = name || defaultDocumentTitle;
+});
 
 onMounted(loadProject);
 
 onUnmounted(() => {
   Object.values(saveTimers).forEach((timer) => clearTimeout(timer));
   if (toastTimer) clearTimeout(toastTimer);
+  document.title = defaultDocumentTitle;
 });
 </script>
 

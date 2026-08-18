@@ -148,7 +148,7 @@ const sortedTeams = computed(() => {
 });
 
 const pageTitle = computed(() => {
-  return summary.value.project?.projectName || 'AI技能点亮分享沙龙';
+  return summary.value.project?.projectName || '方片投票系统';
 });
 
 const pageSubTitle = computed(() => {

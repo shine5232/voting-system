@@ -362,6 +362,8 @@ function buildProjectDetail(projectId) {
   const judgeRows = judges.map((judge) => {
     const votes = {};
     let used = 0;
+    let positiveUsed = 0;
+    let negativeUsed = 0;
     for (const entry of entries) {
       const record = recordMap.get(`${judge.judge_id}-${entry.id}`);
       const raw = record ? Number(record.score_value) : 0;
@@ -373,11 +375,35 @@ function buildProjectDetail(projectId) {
         effective
       };
       used += effective;
+      if (raw > 0) positiveUsed += raw;
+      if (raw < 0) negativeUsed += Math.abs(raw);
     }
     return {
       ...judge,
       votes,
-      used
+      used,
+      positiveUsed,
+      negativeUsed,
+      netUsed: positiveUsed - negativeUsed
+    };
+  });
+
+  const entryTotals = entries.map((entry) => {
+    let positiveTotal = 0;
+    let negativeTotal = 0;
+    let netTotal = 0;
+    for (const judge of judges) {
+      const record = recordMap.get(`${judge.judge_id}-${entry.id}`);
+      const raw = record ? Number(record.score_value) : 0;
+      if (raw > 0) positiveTotal += raw;
+      if (raw < 0) negativeTotal += raw;
+      netTotal += raw;
+    }
+    return {
+      entryId: entry.id,
+      positiveTotal,
+      negativeTotal,
+      netTotal
     };
   });
 
@@ -386,6 +412,7 @@ function buildProjectDetail(projectId) {
     rule,
     judges: judgeRows,
     entries,
+    entryTotals,
     adjustments
   };
 }

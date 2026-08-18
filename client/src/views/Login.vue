@@ -1,7 +1,7 @@
 <template>
   <div class="page-container login-page">
     <div class="login-header">
-      <h1 class="login-title">AI技能点亮分享沙龙</h1>
+      <h1 class="login-title">方片投票系统</h1>
       <p class="login-subtitle">评委登录</p>
     </div>
 
