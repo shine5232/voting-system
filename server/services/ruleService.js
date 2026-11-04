@@ -38,13 +38,13 @@ function validateRule(payload) {
     if (singleEntryMaxVotes < 0) {
       throw new Error('单作品票数上限不能小于 0');
     }
+    const negativeSingleEntryMaxVotes = Number(payload.negativeSingleEntryMaxVotes ?? payload.negative_single_entry_max_votes ?? 0);
+    if (!Number.isInteger(negativeSingleEntryMaxVotes) || negativeSingleEntryMaxVotes < 0) {
+      throw new Error('负票单作品上限必须为非负整数');
+    }
   }
 
   const allowNegativeVotes = voteMode === 'vote' && (payload.allowNegativeVotes ?? payload.allow_negative_votes) ? 1 : 0;
-  const negativeVoteQuota = allowNegativeVotes ? Number(payload.negativeVoteQuota ?? payload.negative_vote_quota ?? 3) : 0;
-  if (!Number.isInteger(negativeVoteQuota) || negativeVoteQuota < 0) {
-    throw new Error('负票额度必须为非负整数');
-  }
 
   const normalizeRatio = (ratio, percent, defaultValue = 0.2) => {
     let value = ratio ?? (percent === undefined || percent === null ? undefined : Number(percent) / 100);
@@ -106,9 +106,10 @@ function validateRule(payload) {
     allowDraftSave: boolFlag(payload.allowDraftSave),
     allowModifyBeforeEnd: boolFlag(payload.allowModifyBeforeEnd),
     singleEntryMaxVotes: Number(payload.singleEntryMaxVotes ?? 0),
+    negativeSingleEntryMaxVotes: Number(payload.negativeSingleEntryMaxVotes ?? payload.negative_single_entry_max_votes ?? 0),
     singleEntryMaxRatio,
     allowNegativeVotes,
-    negativeVoteQuota,
+    negativeVoteQuota: 0,
     groupWeightExpert: Number(groupWeights.expert || 0),
     groupWeightGuest: Number(groupWeights.guest || 0),
     groupWeightShareholder: Number(groupWeights.shareholder || 0),
@@ -130,7 +131,7 @@ function saveRule(projectId, payload) {
       SET vote_mode = ?, score_min = ?, score_max = ?, must_score_all_entries = ?,
           must_use_all_votes = ?, allow_draft_save = ?, allow_modify_before_end = ?,
           single_entry_max_votes = ?, single_entry_max_ratio = ?,
-          allow_negative_votes = ?, negative_vote_quota = ?,
+          allow_negative_votes = ?, negative_vote_quota = ?, negative_single_entry_max_votes = ?,
           group_weight_expert = ?, group_weight_guest = ?, group_weight_shareholder = ?,
           group_weights_json = ?,
           updated_at = ${nowSql}
@@ -147,6 +148,7 @@ function saveRule(projectId, payload) {
       normalized.singleEntryMaxRatio,
       normalized.allowNegativeVotes,
       normalized.negativeVoteQuota,
+      normalized.negativeSingleEntryMaxVotes,
       normalized.groupWeightExpert,
       normalized.groupWeightGuest,
       normalized.groupWeightShareholder,
@@ -159,7 +161,7 @@ function saveRule(projectId, payload) {
         project_id, vote_mode, score_min, score_max, must_score_all_entries,
         must_use_all_votes, allow_draft_save, allow_modify_before_end,
         single_entry_max_votes, single_entry_max_ratio,
-        allow_negative_votes, negative_vote_quota,
+        allow_negative_votes, negative_vote_quota, negative_single_entry_max_votes,
         group_weight_expert, group_weight_guest, group_weight_shareholder,
         group_weights_json,
         created_at, updated_at
@@ -177,6 +179,7 @@ function saveRule(projectId, payload) {
       normalized.singleEntryMaxRatio,
       normalized.allowNegativeVotes,
       normalized.negativeVoteQuota,
+      normalized.negativeSingleEntryMaxVotes,
       normalized.groupWeightExpert,
       normalized.groupWeightGuest,
       normalized.groupWeightShareholder,

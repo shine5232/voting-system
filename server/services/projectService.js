@@ -7,8 +7,69 @@ function normalizeStatus(status) {
   return status || 'draft';
 }
 
+function parseProjectTime(value) {
+  const text = String(value || '').trim();
+  if (!text) return NaN;
+  const normalized = text.includes('T') ? text : text.replace(' ', 'T');
+  const withTimezone = /(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)
+    ? normalized
+    : `${normalized}+08:00`;
+  return new Date(withTimezone).getTime();
+}
+
+function tryStartProjectByTime(projectId, db = getDb()) {
+  const project = db.prepare(`
+    SELECT id, status, start_at
+    FROM projects
+    WHERE id = ? AND deleted_at IS NULL
+  `).get(projectId);
+  if (!project || project.status !== 'ready' || !project.start_at) return false;
+
+  const startTime = parseProjectTime(project.start_at);
+  if (!Number.isFinite(startTime) || Date.now() < startTime) return false;
+
+  const rule = db.prepare('SELECT id FROM project_rules WHERE project_id = ?').get(projectId);
+  const entryCount = db.prepare(`
+    SELECT COUNT(*) as total
+    FROM entries
+    WHERE project_id = ? AND status = 'active'
+  `).get(projectId).total;
+  const activeJudgeCount = db.prepare(`
+    SELECT COUNT(*) as total
+    FROM project_judges pj
+    JOIN judges j ON j.id = pj.judge_id
+    WHERE pj.project_id = ? AND pj.status = 'active'
+      AND j.status = 'active' AND j.deleted_at IS NULL
+  `).get(projectId).total;
+
+  if (!rule || !entryCount || !activeJudgeCount) return false;
+
+  db.prepare(`
+    UPDATE projects
+    SET status = 'voting', result_status = 'unpublished', updated_at = datetime('now', 'localtime')
+    WHERE id = ? AND status = 'ready'
+  `).run(projectId);
+  return true;
+}
+
+function syncProjectsStartStatus() {
+  const db = getDb();
+  const projects = db.prepare(`
+    SELECT id
+    FROM projects
+    WHERE status = 'ready' AND start_at IS NOT NULL AND deleted_at IS NULL
+  `).all();
+  let changed = 0;
+  for (const project of projects) {
+    if (tryStartProjectByTime(project.id, db)) changed++;
+  }
+  if (changed) db.save();
+  return changed;
+}
+
 function listProjects({ page = 1, pageSize = 20, keyword = '', status = '' } = {}) {
   const db = getDb();
+  syncProjectsStartStatus();
   const where = [];
   const params = [];
   where.push('p.deleted_at IS NULL');
@@ -65,6 +126,7 @@ function listProjects({ page = 1, pageSize = 20, keyword = '', status = '' } = {
 
 function getProjectDetail(projectId) {
   const db = getDb();
+  syncProjectsStartStatus();
   const project = db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL').get(projectId);
   if (!project) return null;
 
@@ -123,7 +185,7 @@ function createProject(payload, adminId) {
       data.endAt
     );
     const projectId = projectResult.lastInsertRowid;
-    insertRule.run(projectId, data.voteMode, 0, data.voteMode === 'vote' ? 3 : 0);
+    insertRule.run(projectId, data.voteMode, 0, 0);
     return projectId;
   });
 
@@ -274,6 +336,8 @@ function recalculateProjectPool(projectId) {
 module.exports = {
   listProjects,
   getProjectDetail,
+  syncProjectsStartStatus,
+  tryStartProjectByTime,
   createProject,
   updateProject,
   deleteProject,

@@ -9,6 +9,8 @@ const {
   bindJudge,
   importProjectJudges,
   exportProjectJudgeTemplate,
+  exportProjectJudges,
+  clearProjectJudges,
   updateProjectJudge,
   disableProjectJudge
 } = require('../services/projectJudgeService');
@@ -94,6 +96,50 @@ router.get('/projects/:projectId/judges/template', (req, res) => {
   } catch (err) {
     console.error('导出项目评委绑定模板失败:', err);
     res.status(400).json(fail(err.message || '导出失败'));
+  }
+});
+
+router.get('/projects/:projectId/judges/export', (req, res) => {
+  try {
+    const projectId = Number(req.params.projectId);
+    const project = getProjectDetail(projectId);
+    if (!project) {
+      return res.status(404).json(fail('项目不存在', 404));
+    }
+    const buffer = exportProjectJudges(projectId);
+    const fileName = encodeURIComponent(`${project.project_name}-项目评委.xlsx`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${fileName}`);
+    res.send(buffer);
+  } catch (err) {
+    console.error('导出项目评委失败:', err);
+    res.status(400).json(fail(err.message || '导出失败'));
+  }
+});
+
+router.delete('/projects/:projectId/judges/clear', (req, res) => {
+  try {
+    const projectId = Number(req.params.projectId);
+    const before = listProjectJudges(projectId, {});
+    const result = clearProjectJudges(projectId);
+    writeAdminLog({
+      adminId: req.admin.adminId,
+      moduleName: 'project_judge',
+      actionType: 'clear',
+      targetType: 'project',
+      targetId: projectId,
+      beforeData: { count: before.length },
+      afterData: result,
+      ipAddress: req.ip || ''
+    });
+    try {
+      const { broadcastSummary } = require('../index');
+      broadcastSummary(projectId);
+    } catch (e) {}
+    res.json(success(result, '已清空'));
+  } catch (err) {
+    console.error('清空项目评委失败:', err);
+    res.status(400).json(fail(err.message || '清空失败'));
   }
 });
 

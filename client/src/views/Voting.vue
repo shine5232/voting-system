@@ -26,7 +26,7 @@
           <span class="sep">/</span>
           <span class="total">{{ progressTotal }}</span>
         </div>
-        <div v-if="allowNegativeVotes" class="negative-quota">
+        <div v-if="canUseNegativeVotes" class="negative-quota">
           负票已用 <strong>{{ negativeVoteUsed }}</strong> / {{ negativeVoteQuota }}
         </div>
         <div class="quota-bar">
@@ -167,17 +167,23 @@ const judgeRoleLabel = computed(() => projectJudge.value?.role_name || judgeRole
 const judgeName = computed(() => userStore.user?.realName || userStore.username || '评委');
 const isScoreMode = computed(() => project.value?.vote_mode === 'score');
 const isWeightedGroupMode = computed(() => project.value?.vote_mode === 'weighted_group');
-const isSingleEntryUnlimited = computed(() => isWeightedGroupMode.value && !!Number(projectJudge.value?.single_entry_no_limit || 0));
+const isSingleEntryUnlimited = computed(() => !isScoreMode.value && !!Number(projectJudge.value?.single_entry_no_limit || 0));
 const allowNegativeVotes = computed(() => !isScoreMode.value && !isWeightedGroupMode.value && Number(rule.value?.allow_negative_votes || 0) === 1);
-const negativeVoteQuota = computed(() => allowNegativeVotes.value ? Number(rule.value?.negative_vote_quota || 0) : 0);
+const negativeVoteQuota = computed(() => allowNegativeVotes.value ? Number(projectJudge.value?.negative_vote_quota || 0) : 0);
+const canUseNegativeVotes = computed(() => allowNegativeVotes.value && negativeVoteQuota.value > 0);
+const isNegativeSingleEntryUnlimited = computed(() => canUseNegativeVotes.value && !!Number(projectJudge.value?.negative_single_entry_no_limit || 0));
+const negativeSingleEntryMax = computed(() => {
+  if (!canUseNegativeVotes.value || isNegativeSingleEntryUnlimited.value) return 0;
+  return Number(rule.value?.negative_single_entry_max_votes || 0);
+});
 const minScore = computed(() => Number(rule.value?.score_min ?? 0));
 const maxScore = computed(() => Number(rule.value?.score_max ?? 0));
-const inputMin = computed(() => (allowNegativeVotes.value ? -negativeVoteQuota.value : minScore.value));
+const inputMin = computed(() => (canUseNegativeVotes.value ? -negativeVoteQuota.value : minScore.value));
 const inputMax = computed(() => (isScoreMode.value ? maxScore.value : totalQuota.value));
 const totalQuota = computed(() => Number(projectJudge.value?.quota ?? 0));
 const voteEntryMax = computed(() => {
+  if (isSingleEntryUnlimited.value) return 0;
   if (isWeightedGroupMode.value) {
-    if (isSingleEntryUnlimited.value) return 0;
     const ratio = Number(rule.value?.single_entry_max_ratio ?? 0.2);
     return Math.floor(totalQuota.value * ratio);
   }
@@ -232,7 +238,7 @@ const progressHint = computed(() => {
     return `还需评分 ${entries.value.length - scoredCount.value} 个作品`;
   }
   if (!totalQuota.value) return '未配置配额';
-  if (allowNegativeVotes.value && negativeVoteRemaining.value > 0) {
+  if (canUseNegativeVotes.value && negativeVoteRemaining.value > 0) {
     if (remainingQuota.value === 0) return `还需投 ${negativeVoteRemaining.value} 张负票`;
     return `还需分配 ${remainingQuota.value} 张正票，负票还差 ${negativeVoteRemaining.value} 张`;
   }
@@ -250,8 +256,12 @@ const ruleHint = computed(() => {
       : `加权分组投票：按角色组内归一化后加权计算，单作品最多 ${voteEntryMax.value} 票，需用完本人 ${totalQuota.value} 票`;
   }
   const maxText = voteEntryMax.value > 0 ? `，单作品最多 ${voteEntryMax.value} 票` : '';
-  const negativeText = allowNegativeVotes.value ? `，负票必须投满 ${negativeVoteQuota.value} 张` : '';
-  return `投票规则：必须用完总票数${maxText}${negativeText}${rule.value?.must_use_all_votes ? '，不允许留票' : ''}`;
+  const singleEntryText = isSingleEntryUnlimited.value ? '，正票单项不限' : maxText;
+  const negativeMaxText = isNegativeSingleEntryUnlimited.value
+    ? '，负票单项不限'
+    : (negativeSingleEntryMax.value > 0 ? `，单作品负票最多 ${negativeSingleEntryMax.value} 张` : '');
+  const negativeText = canUseNegativeVotes.value ? `，负票必须投满 ${negativeVoteQuota.value} 张${negativeMaxText}` : '';
+  return `投票规则：必须用完总票数${singleEntryText}${negativeText}${rule.value?.must_use_all_votes ? '，不允许留票' : ''}`;
 });
 
 const quotaStatus = computed(() => {
@@ -261,7 +271,7 @@ const quotaStatus = computed(() => {
     return 'status-progress';
   }
   if (!canEdit.value) return 'status-muted';
-  if (remainingQuota.value > 0 || (allowNegativeVotes.value && negativeVoteRemaining.value > 0)) return 'status-progress';
+  if (remainingQuota.value > 0 || (canUseNegativeVotes.value && negativeVoteRemaining.value > 0)) return 'status-progress';
   return 'status-done';
 });
 
@@ -284,13 +294,17 @@ function getMinAllowed(entryId) {
   if (isScoreMode.value) {
     return minScore.value;
   }
-  if (!allowNegativeVotes.value) {
+  if (!canUseNegativeVotes.value) {
     return 0;
   }
   const current = Number(scores[entryId] || 0);
   const currentNegative = current < 0 ? Math.abs(current) : 0;
   const otherNegativeTotal = negativeVoteUsed.value - currentNegative;
-  return -Math.max(negativeVoteQuota.value - otherNegativeTotal, 0);
+  const remainingNegativeQuota = Math.max(negativeVoteQuota.value - otherNegativeTotal, 0);
+  const entryNegativeCap = negativeSingleEntryMax.value > 0
+    ? negativeSingleEntryMax.value
+    : remainingNegativeQuota;
+  return -Math.min(remainingNegativeQuota, entryNegativeCap);
 }
 
 function clampValue(entryId, value) {

@@ -62,7 +62,8 @@ function rebuildWeightedModeTables(db) {
     || !existingRuleColumns.includes('group_weight_shareholder')
     || !existingRuleColumns.includes('group_weights_json')
     || !existingRuleColumns.includes('allow_negative_votes')
-    || !existingRuleColumns.includes('negative_vote_quota');
+    || !existingRuleColumns.includes('negative_vote_quota')
+    || !existingRuleColumns.includes('negative_single_entry_max_votes');
   const projectJudgeColumns = db.prepare('PRAGMA table_info(project_judges)').all().map((row) => row.name);
 
   if (projectTableNeedsRebuild) {
@@ -116,6 +117,7 @@ function rebuildWeightedModeTables(db) {
         single_entry_max_ratio REAL NOT NULL DEFAULT 0.2,
         allow_negative_votes INTEGER NOT NULL DEFAULT 0,
         negative_vote_quota INTEGER NOT NULL DEFAULT 0,
+        negative_single_entry_max_votes INTEGER NOT NULL DEFAULT 0,
         group_weight_expert REAL NOT NULL DEFAULT 0.5,
         group_weight_guest REAL NOT NULL DEFAULT 0.3,
         group_weight_shareholder REAL NOT NULL DEFAULT 0.2,
@@ -133,11 +135,13 @@ function rebuildWeightedModeTables(db) {
     const hasGroupWeightsJson = ruleColumns.includes('group_weights_json');
     const hasAllowNegativeVotes = ruleColumns.includes('allow_negative_votes');
     const hasNegativeVoteQuota = ruleColumns.includes('negative_vote_quota');
+    const hasNegativeSingleEntryMaxVotes = ruleColumns.includes('negative_single_entry_max_votes');
     db.exec(`
       INSERT INTO project_rules_new (
         id, project_id, vote_mode, score_min, score_max, must_score_all_entries,
         must_use_all_votes, allow_draft_save, allow_modify_before_end, single_entry_max_votes,
         single_entry_max_ratio, allow_negative_votes, negative_vote_quota,
+        negative_single_entry_max_votes,
         group_weight_expert, group_weight_guest, group_weight_shareholder,
         group_weights_json,
         created_at, updated_at
@@ -148,6 +152,7 @@ function rebuildWeightedModeTables(db) {
         ${hasRatio ? 'COALESCE(single_entry_max_ratio, 0.2)' : '0.2'},
         ${hasAllowNegativeVotes ? 'COALESCE(allow_negative_votes, 0)' : '0'},
         ${hasNegativeVoteQuota ? 'COALESCE(negative_vote_quota, 0)' : '0'},
+        ${hasNegativeSingleEntryMaxVotes ? 'COALESCE(negative_single_entry_max_votes, 0)' : '0'},
         ${hasExpertWeight ? 'COALESCE(group_weight_expert, 0.5)' : '0.5'},
         ${hasGuestWeight ? 'COALESCE(group_weight_guest, 0.3)' : '0.3'},
         ${hasShareholderWeight ? 'COALESCE(group_weight_shareholder, 0.2)' : '0.2'},
@@ -162,6 +167,24 @@ function rebuildWeightedModeTables(db) {
   if (!projectJudgeColumns.includes('single_entry_no_limit')) {
     try {
       db.exec('ALTER TABLE project_judges ADD COLUMN single_entry_no_limit INTEGER NOT NULL DEFAULT 0;');
+    } catch (err) {}
+  }
+  if (!projectJudgeColumns.includes('negative_vote_quota')) {
+    try {
+      db.exec('ALTER TABLE project_judges ADD COLUMN negative_vote_quota INTEGER NOT NULL DEFAULT 0;');
+      db.exec(`
+        UPDATE project_judges
+        SET negative_vote_quota = COALESCE((
+          SELECT negative_vote_quota
+          FROM project_rules pr
+          WHERE pr.project_id = project_judges.project_id
+        ), 0);
+      `);
+    } catch (err) {}
+  }
+  if (!projectJudgeColumns.includes('negative_single_entry_no_limit')) {
+    try {
+      db.exec('ALTER TABLE project_judges ADD COLUMN negative_single_entry_no_limit INTEGER NOT NULL DEFAULT 0;');
     } catch (err) {}
   }
 
@@ -271,6 +294,7 @@ function initSchema(db) {
       single_entry_max_ratio REAL NOT NULL DEFAULT 0.2,
       allow_negative_votes INTEGER NOT NULL DEFAULT 0,
       negative_vote_quota INTEGER NOT NULL DEFAULT 0,
+      negative_single_entry_max_votes INTEGER NOT NULL DEFAULT 0,
       group_weight_expert REAL NOT NULL DEFAULT 0.5,
       group_weight_guest REAL NOT NULL DEFAULT 0.3,
       group_weight_shareholder REAL NOT NULL DEFAULT 0.2,
@@ -335,6 +359,8 @@ function initSchema(db) {
       judge_id INTEGER NOT NULL,
       project_role TEXT NOT NULL DEFAULT 'judge',
       quota INTEGER NOT NULL DEFAULT 0,
+      negative_vote_quota INTEGER NOT NULL DEFAULT 0,
+      negative_single_entry_no_limit INTEGER NOT NULL DEFAULT 0,
       single_entry_no_limit INTEGER NOT NULL DEFAULT 0,
       used_quota INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled')),
@@ -426,6 +452,11 @@ function initSchema(db) {
   `);
 
   rebuildWeightedModeTables(db);
+
+  const currentRuleColumns = db.prepare('PRAGMA table_info(project_rules)').all().map((column) => column.name);
+  if (!currentRuleColumns.includes('negative_single_entry_max_votes')) {
+    db.exec('ALTER TABLE project_rules ADD COLUMN negative_single_entry_max_votes INTEGER NOT NULL DEFAULT 0;');
+  }
 
   const projectColumns = db.prepare('PRAGMA table_info(projects)').all();
   if (!projectColumns.some((column) => column.name === 'deleted_at')) {

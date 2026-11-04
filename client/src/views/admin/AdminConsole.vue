@@ -205,7 +205,7 @@
                 <label v-if="ruleForm.voteMode === 'score'"><span>评分上限</span><input v-model.number="ruleForm.scoreMax" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'vote'"><span>单作品票数上限</span><input v-model.number="ruleForm.singleEntryMaxVotes" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'vote'" class="check"><input v-model="ruleForm.allowNegativeVotes" type="checkbox" /> 允许负票</label>
-                <label v-if="ruleForm.voteMode === 'vote' && ruleForm.allowNegativeVotes"><span>每人负票额度</span><input v-model.number="ruleForm.negativeVoteQuota" type="number" /></label>
+                <label v-if="ruleForm.voteMode === 'vote' && ruleForm.allowNegativeVotes"><span>负票单作品上限</span><input v-model.number="ruleForm.negativeSingleEntryMaxVotes" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'weighted_group'"><span>单作品上限比例(%)</span><input v-model.number="ruleForm.singleEntryMaxPercent" type="number" /></label>
                 <template v-if="ruleForm.voteMode === 'weighted_group'">
                   <label v-for="role in weightedRuleRoles" :key="role.role_code">
@@ -243,6 +243,14 @@
                     <template #icon><UploadOutlined /></template>
                     导入评委
                   </a-button>
+                  <a-button @click="exportProjectJudges">
+                    <template #icon><DownloadOutlined /></template>
+                    导出评委
+                  </a-button>
+                  <a-button danger :disabled="!projectJudges.length" @click="confirmAction('确认清空评委', `将物理删除项目「${selectedProject?.project_name || ''}」的全部评委绑定，并清理对应投票与修正记录，确认继续？`, clearProjectJudges)">
+                    <template #icon><DeleteOutlined /></template>
+                    清空评委
+                  </a-button>
                   <a-button @click="openBindForm()"><template #icon><UserAddOutlined /></template>绑定评委</a-button>
                 </div>
               </div>
@@ -257,9 +265,12 @@
                   <template v-if="column.key === 'role'">{{ record.role_name || judgeRoleText(record.project_role) }}</template>
                   <template v-else-if="column.key === 'progress'">
                     <div>{{ record.used_quota }}/{{ record.quota }}</div>
-                    <small v-if="record.single_entry_no_limit">单项不限</small>
+                    <small v-if="record.single_entry_no_limit">正票单项不限</small>
                   </template>
-                  <template v-else-if="column.key === 'negativeProgress'">{{ record.negative_used_quota || 0 }}/{{ record.negative_vote_quota || 0 }}</template>
+                  <template v-else-if="column.key === 'negativeProgress'">
+                    <div>{{ record.negative_used_quota || 0 }}/{{ record.negative_vote_quota || 0 }}</div>
+                    <small v-if="record.negative_single_entry_no_limit">负票单项不限</small>
+                  </template>
                   <template v-else-if="column.key === 'status'">{{ commonStatusText(record.status) }}</template>
                   <template v-else-if="column.key === 'actions'">
                     <div class="table-actions">
@@ -473,9 +484,14 @@
             </select>
           </label>
           <label><span>配额</span><input v-model.number="bindForm.quota" type="number" /></label>
-          <label v-if="selectedProject?.vote_mode === 'weighted_group'" class="check">
+          <label v-if="selectedProject?.vote_mode === 'vote'"><span>负票配额</span><input v-model.number="bindForm.negativeVoteQuota" type="number" /></label>
+          <label v-if="selectedProject?.vote_mode === 'vote'" class="check">
+            <input v-model="bindForm.negativeSingleEntryNoLimit" type="checkbox" />
+            负票单项不限
+          </label>
+          <label v-if="selectedProject?.vote_mode !== 'score'" class="check">
             <input v-model="bindForm.singleEntryNoLimit" type="checkbox" />
-            单项不限
+            正票单项不限
           </label>
           <label><span>状态</span><select v-model="bindForm.status"><option value="active">启用</option><option value="disabled">停用</option></select></label>
         </div>
@@ -755,6 +771,7 @@ function actionText(action) {
     update: '更新',
     delete: '删除',
     disable: '停用',
+    clear: '清空',
     import: '导入',
     bind: '绑定',
     change_status: '状态流转',
@@ -1038,6 +1055,20 @@ async function downloadProjectJudgeTemplate() {
   }
 }
 
+async function exportProjectJudges() {
+  if (!selectedProjectId.value) {
+    message.error('请先选择项目');
+    return;
+  }
+  try {
+    const res = await adminApi.exportProjectJudges(selectedProjectId.value);
+    const projectName = selectedProject.value?.project_name || '项目评委';
+    downloadBlob(res, `${projectName}-项目评委.xlsx`);
+  } catch (err) {
+    message.error(err.response?.data?.message || '评委导出失败');
+  }
+}
+
 async function loadProjects() {
   const res = await adminApi.listProjects(projectQuery);
   projects.value = res.data.data.list || [];
@@ -1094,7 +1125,7 @@ async function loadRule() {
     allowModifyBeforeEnd: !!rule.allow_modify_before_end,
     singleEntryMaxVotes: Number(rule.single_entry_max_votes ?? 0),
     allowNegativeVotes: !!rule.allow_negative_votes,
-    negativeVoteQuota: Number(rule.negative_vote_quota ?? 3),
+    negativeSingleEntryMaxVotes: Number(rule.negative_single_entry_max_votes ?? 0),
     singleEntryMaxRatio: Number(rule.single_entry_max_ratio ?? 0.2),
     singleEntryMaxPercent: Number(((rule.single_entry_max_ratio ?? 0.2) * 100).toFixed(2)),
     roleWeights
@@ -1255,6 +1286,8 @@ async function openBindForm(binding) {
     judgeId: binding?.judge_id || allJudges.value[0]?.id || 0,
     projectRole: roleCode,
     quota: Number(binding?.quota ?? role?.default_quota ?? 0),
+    negativeVoteQuota: Number(binding?.negative_vote_quota ?? 0),
+    negativeSingleEntryNoLimit: !!binding?.negative_single_entry_no_limit,
     singleEntryNoLimit: !!binding?.single_entry_no_limit,
     status: binding?.status || 'active'
   });
@@ -1272,6 +1305,8 @@ function buildProjectJudgePayload() {
     judgeId: Number(bindForm.judgeId || 0),
     projectRole: bindForm.projectRole || 'normal',
     quota: Number(bindForm.quota ?? 0),
+    negativeVoteQuota: Number(bindForm.negativeVoteQuota ?? 0),
+    negativeSingleEntryNoLimit: !!bindForm.negativeSingleEntryNoLimit,
     singleEntryNoLimit: !!bindForm.singleEntryNoLimit,
     status: bindForm.status === 'disabled' ? 'disabled' : 'active'
   };
@@ -1390,6 +1425,18 @@ async function disableProjectJudge(id) {
     message.success('已禁用');
   } catch (err) {
     message.error(err.response?.data?.message || '禁用失败');
+  }
+}
+
+async function clearProjectJudges() {
+  if (!selectedProjectId.value) return;
+  try {
+    const res = await adminApi.clearProjectJudges(selectedProjectId.value);
+    const result = res.data.data || {};
+    await Promise.all([loadProjectJudges(), loadProjectDetail(), loadAllJudges()]);
+    message.success(`已清空 ${result.deletedRows || 0} 名项目评委`);
+  } catch (err) {
+    message.error(err.response?.data?.message || '清空失败');
   }
 }
 

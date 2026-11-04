@@ -4,6 +4,17 @@ const { getProjectDetail, recalculateProjectPool } = require('./projectService')
 const { getJudge } = require('./judgeService');
 const { getJudgeRoleByCode } = require('./judgeRoleService');
 
+const PROJECT_JUDGE_TEMPLATE_HEADERS = [
+  '账号',
+  '姓名',
+  '评委角色',
+  '配额',
+  '负票配额',
+  '负票单项不限',
+  '正票单项不限',
+  '状态'
+];
+
 function normalizeFlag(value) {
   if (value === undefined || value === null || value === '') {
     return 0;
@@ -26,10 +37,16 @@ function normalizeProjectJudgePayload(payload) {
   if (quota < 0) {
     throw new Error('配额不能小于 0');
   }
+  const negativeVoteQuota = Number(payload.negativeVoteQuota ?? payload.negative_vote_quota ?? payload.负票配额 ?? payload.负票额度 ?? 0);
+  if (!Number.isInteger(negativeVoteQuota) || negativeVoteQuota < 0) {
+    throw new Error('负票配额必须为非负整数');
+  }
   return {
     judgeId,
     projectRole: String(payload.projectRole ?? payload.project_role ?? payload.评委角色 ?? payload.项目角色 ?? 'normal').trim() || 'normal',
     quota,
+    negativeVoteQuota,
+    negativeSingleEntryNoLimit: normalizeFlag(payload.negativeSingleEntryNoLimit ?? payload.negative_single_entry_no_limit ?? payload.negativeSingleEntryUnlimited ?? payload.negative_single_entry_unlimited ?? payload.负票单项不限 ?? payload.负票单作品不限),
     singleEntryNoLimit: normalizeFlag(payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? payload.singleEntryUnlimited ?? payload.single_entry_unlimited),
     status: payload.status === 'disabled' ? 'disabled' : 'active'
   };
@@ -58,7 +75,9 @@ function normalizeProjectJudgeImportRow(row) {
     realName: String(row.realName ?? row.real_name ?? row.姓名 ?? row.评委姓名 ?? '').trim(),
     projectRole: String(row.projectRole ?? row.project_role ?? row.评委角色 ?? row.角色 ?? '').trim(),
     quota: row.quota ?? row.配额 ?? '',
-    singleEntryNoLimit: row.singleEntryNoLimit ?? row.single_entry_no_limit ?? row.单项不限 ?? row.单作品不限 ?? '',
+    negativeVoteQuota: row.negativeVoteQuota ?? row.negative_vote_quota ?? row.负票配额 ?? row.负票额度 ?? '',
+    negativeSingleEntryNoLimit: row.negativeSingleEntryNoLimit ?? row.negative_single_entry_no_limit ?? row.负票单项不限 ?? row.负票单作品不限 ?? '',
+    singleEntryNoLimit: row.singleEntryNoLimit ?? row.single_entry_no_limit ?? row.正票单项不限 ?? row.单项不限 ?? row.单作品不限 ?? '',
     status: row.status ?? row.状态 ?? 'active'
   };
 }
@@ -142,8 +161,7 @@ function listProjectJudges(projectId, { keyword = '', status = '' } = {}) {
         FROM evaluation_records er
         WHERE er.project_id = pj.project_id AND er.judge_id = pj.judge_id
       ), 0) as negative_used_quota,
-      COALESCE(pr.allow_negative_votes, 0) as allow_negative_votes,
-      COALESCE(pr.negative_vote_quota, 0) as negative_vote_quota
+      COALESCE(pr.allow_negative_votes, 0) as allow_negative_votes
     FROM project_judges pj
     JOIN judges j ON j.id = pj.judge_id
     LEFT JOIN judge_roles jr ON jr.role_code = pj.project_role AND jr.deleted_at IS NULL
@@ -184,19 +202,19 @@ function refreshJudgeUsage(projectId, judgeId) {
     WHERE project_id = ? AND judge_id = ?
   `).get(projectId, judgeId);
   const rule = db.prepare(`
-    SELECT allow_negative_votes, negative_vote_quota
+    SELECT allow_negative_votes
     FROM project_rules
     WHERE project_id = ?
   `).get(projectId);
   const binding = db.prepare(`
-    SELECT id, quota FROM project_judges
+    SELECT id, quota, negative_vote_quota FROM project_judges
     WHERE project_id = ? AND judge_id = ?
   `).get(projectId, judgeId);
   if (!binding) return 0;
 
   const positiveFinished = Number(row.used || 0) === Number(binding.quota || 0);
   const negativeFinished = !Number(rule?.allow_negative_votes || 0)
-    || Number(negativeRow.used || 0) === Number(rule?.negative_vote_quota || 0);
+    || Number(negativeRow.used || 0) === Number(binding.negative_vote_quota || 0);
   const finishedFlag = positiveFinished && negativeFinished ? 1 : 0;
   db.prepare(`
     UPDATE project_judges
@@ -231,17 +249,22 @@ function bindJudge(projectId, payload) {
   const quota = payload.quota === undefined || payload.quota === null || payload.quota === ''
     ? Number(role.default_quota || 0)
     : normalized.quota;
+  const negativeVoteQuota = payload.negativeVoteQuota === undefined && payload.negative_vote_quota === undefined
+    ? 0
+    : normalized.negativeVoteQuota;
 
   const result = db.prepare(`
     INSERT INTO project_judges (
-      project_id, judge_id, project_role, quota, single_entry_no_limit, used_quota, status,
+      project_id, judge_id, project_role, quota, negative_vote_quota, negative_single_entry_no_limit, single_entry_no_limit, used_quota, status,
       finished_flag, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
   `).run(
     projectId,
     normalized.judgeId,
     normalized.projectRole,
     quota,
+    negativeVoteQuota,
+    normalized.negativeSingleEntryNoLimit,
     normalized.singleEntryNoLimit,
     normalized.status
   );
@@ -283,9 +306,9 @@ function importProjectJudges(projectId, payload, adminId) {
     `);
     const insertBinding = db.prepare(`
       INSERT INTO project_judges (
-        project_id, judge_id, project_role, quota, single_entry_no_limit, used_quota, status,
+        project_id, judge_id, project_role, quota, negative_vote_quota, negative_single_entry_no_limit, single_entry_no_limit, used_quota, status,
         finished_flag, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, datetime('now', 'localtime'), datetime('now', 'localtime'))
     `);
 
     const pushItem = (item) => {
@@ -340,12 +363,20 @@ function importProjectJudges(projectId, payload, adminId) {
           pushItem({ rowNo, status: 'failed', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '配额必须为大于等于 0 的数字' });
           continue;
         }
+        const hasNegativeVoteQuota = row.negativeVoteQuota !== undefined && row.negativeVoteQuota !== null && row.negativeVoteQuota !== '';
+        const negativeVoteQuota = hasNegativeVoteQuota ? Number(row.negativeVoteQuota) : 0;
+        if (!Number.isInteger(negativeVoteQuota) || negativeVoteQuota < 0) {
+          pushItem({ rowNo, status: 'failed', targetName: judge.username || targetName, rawData: rawRow, errorMessage: '负票配额必须为非负整数' });
+          continue;
+        }
 
         insertBinding.run(
           projectId,
           judge.id,
           role.role_code,
           quota,
+          negativeVoteQuota,
+          normalizeFlag(row.negativeSingleEntryNoLimit),
           normalizeFlag(row.singleEntryNoLimit),
           row.status === 'disabled' || row.status === '停用' || row.status === '禁用' ? 'disabled' : 'active'
         );
@@ -387,17 +418,107 @@ function importProjectJudges(projectId, payload, adminId) {
 }
 
 function exportProjectJudgeTemplate() {
-  const worksheet = XLSX.utils.aoa_to_sheet([[
-    '账号',
-    '姓名',
-    '评委角色',
-    '配额',
-    '单项不限',
-    '状态'
-  ]]);
+  const worksheet = XLSX.utils.aoa_to_sheet([PROJECT_JUDGE_TEMPLATE_HEADERS]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, '项目评委绑定模板');
   return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
+function exportProjectJudges(projectId) {
+  const db = getDb();
+  const project = getProjectDetail(projectId);
+  if (!project) {
+    throw new Error('项目不存在');
+  }
+
+  const rows = db.prepare(`
+    SELECT
+      j.username,
+      j.real_name,
+      COALESCE(jr.role_name, pj.project_role) as role_name,
+      pj.quota,
+      pj.negative_vote_quota,
+      pj.negative_single_entry_no_limit,
+      pj.single_entry_no_limit,
+      pj.status
+    FROM project_judges pj
+    JOIN judges j ON j.id = pj.judge_id
+    LEFT JOIN judge_roles jr ON jr.role_code = pj.project_role AND jr.deleted_at IS NULL
+    WHERE pj.project_id = ? AND j.deleted_at IS NULL
+    ORDER BY pj.created_at DESC, pj.id DESC
+  `).all(projectId);
+
+  const worksheet = XLSX.utils.aoa_to_sheet([
+    PROJECT_JUDGE_TEMPLATE_HEADERS,
+    ...rows.map((judge) => [
+      judge.username,
+      judge.real_name,
+      judge.role_name,
+      judge.quota,
+      judge.negative_vote_quota,
+      judge.negative_single_entry_no_limit,
+      judge.single_entry_no_limit,
+      judge.status
+    ])
+  ]);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, '项目评委');
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
+function clearProjectJudges(projectId) {
+  const db = getDb();
+  const project = getProjectDetail(projectId);
+  if (!project) {
+    throw new Error('项目不存在');
+  }
+  if (['ended', 'locked', 'published'].includes(project.status)) {
+    throw new Error('当前状态不允许清空项目评委');
+  }
+
+  const tx = db.transaction(() => {
+    const deletedRows = db.prepare(`
+      SELECT COUNT(*) as total
+      FROM project_judges
+      WHERE project_id = ?
+    `).get(projectId).total;
+    const deletedEvaluationRows = db.prepare(`
+      SELECT COUNT(*) as total
+      FROM evaluation_records
+      WHERE project_id = ?
+        AND judge_id IN (SELECT judge_id FROM project_judges WHERE project_id = ?)
+    `).get(projectId, projectId).total;
+    const deletedAdjustmentRows = db.prepare(`
+      SELECT COUNT(*) as total
+      FROM result_adjustments
+      WHERE project_id = ?
+        AND judge_id IN (SELECT judge_id FROM project_judges WHERE project_id = ?)
+    `).get(projectId, projectId).total;
+
+    db.prepare(`
+      DELETE FROM result_adjustments
+      WHERE project_id = ?
+        AND judge_id IN (SELECT judge_id FROM project_judges WHERE project_id = ?)
+    `).run(projectId, projectId);
+    db.prepare(`
+      DELETE FROM evaluation_records
+      WHERE project_id = ?
+        AND judge_id IN (SELECT judge_id FROM project_judges WHERE project_id = ?)
+    `).run(projectId, projectId);
+    db.prepare('DELETE FROM project_judges WHERE project_id = ?').run(projectId);
+
+    return {
+      projectId,
+      deletedRows,
+      deletedEvaluationRows,
+      deletedAdjustmentRows
+    };
+  });
+
+  const result = tx();
+  recalculateProjectPool(projectId);
+  db.save();
+  return result;
 }
 
 function updateProjectJudge(projectJudgeId, payload) {
@@ -419,6 +540,8 @@ function updateProjectJudge(projectJudgeId, payload) {
       judgeId: before.judge_id,
       projectRole: payload.projectRole ?? payload.project_role ?? before.project_role,
       quota: payload.quota ?? before.quota,
+      negativeVoteQuota: payload.negativeVoteQuota ?? payload.negative_vote_quota ?? before.negative_vote_quota,
+      negativeSingleEntryNoLimit: payload.negativeSingleEntryNoLimit ?? payload.negative_single_entry_no_limit ?? before.negative_single_entry_no_limit,
       singleEntryNoLimit: payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? before.single_entry_no_limit,
       status: payload.status ?? before.status
     })
@@ -434,6 +557,13 @@ function updateProjectJudge(projectJudgeId, payload) {
   if (quota < 0) {
     throw new Error('配额不能小于 0');
   }
+  const negativeVoteQuota = payload.negativeVoteQuota === undefined && payload.negative_vote_quota === undefined
+    ? Number(before.negative_vote_quota || 0)
+    : normalized.negativeVoteQuota;
+  const negativeSingleEntryNoLimitValue = payload.negativeSingleEntryNoLimit ?? payload.negative_single_entry_no_limit ?? payload.negativeSingleEntryUnlimited ?? payload.negative_single_entry_unlimited;
+  const negativeSingleEntryNoLimit = negativeSingleEntryNoLimitValue === undefined
+    ? Number(before.negative_single_entry_no_limit || 0)
+    : normalized.negativeSingleEntryNoLimit;
   const singleEntryNoLimitValue = payload.singleEntryNoLimit ?? payload.single_entry_no_limit ?? payload.singleEntryUnlimited ?? payload.single_entry_unlimited;
   const singleEntryNoLimit = singleEntryNoLimitValue === undefined
     ? Number(before.single_entry_no_limit || 0)
@@ -442,9 +572,9 @@ function updateProjectJudge(projectJudgeId, payload) {
 
   db.prepare(`
     UPDATE project_judges
-    SET project_role = ?, quota = ?, single_entry_no_limit = ?, status = ?, updated_at = datetime('now', 'localtime')
+    SET project_role = ?, quota = ?, negative_vote_quota = ?, negative_single_entry_no_limit = ?, single_entry_no_limit = ?, status = ?, updated_at = datetime('now', 'localtime')
     WHERE id = ?
-  `).run(projectRole, quota, singleEntryNoLimit, status, projectJudgeId);
+  `).run(projectRole, quota, negativeVoteQuota, negativeSingleEntryNoLimit, singleEntryNoLimit, status, projectJudgeId);
   refreshJudgeUsage(before.project_id, before.judge_id);
   recalculateProjectPool(before.project_id);
   db.save();
@@ -481,6 +611,8 @@ module.exports = {
   bindJudge,
   importProjectJudges,
   exportProjectJudgeTemplate,
+  exportProjectJudges,
+  clearProjectJudges,
   updateProjectJudge,
   disableProjectJudge,
   refreshJudgeUsage

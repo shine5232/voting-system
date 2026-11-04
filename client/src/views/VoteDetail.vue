@@ -26,7 +26,8 @@
             <th class="col-used">正票</th>
             <th class="col-used negative">负票</th>
             <th class="col-used">净票</th>
-            <th class="col-quota">配额</th>
+            <th class="col-quota">正票额</th>
+            <th class="col-quota negative">负票额</th>
           </tr>
         </thead>
         <tbody>
@@ -43,9 +44,10 @@
               {{ voteDisplay(judge, entry.id) }}
             </td>
             <td class="col-used">{{ judge.positiveUsed ?? judge.used ?? 0 }}</td>
-            <td class="col-used negative">{{ judge.negativeUsed ? '-' + judge.negativeUsed : '' }}</td>
+            <td class="col-used negative">{{ judge.negativeUsed ? '-' + judge.negativeUsed : 0 }}</td>
             <td class="col-used">{{ judge.netUsed ?? judge.used ?? 0 }}</td>
-            <td class="col-quota">{{ judge.quota }}</td>
+            <td class="col-quota">{{ judge.quota ?? 0 }}</td>
+            <td class="col-quota negative">{{ judge.negative_vote_quota ?? 0 }}</td>
           </tr>
           <tr v-if="entryTotals.length" class="total-row">
             <td class="sticky-left">作品合计</td>
@@ -57,6 +59,7 @@
             <td>{{ totalPositive }}</td>
             <td class="negative">{{ totalNegative }}</td>
             <td>{{ totalNet }}</td>
+            <td></td>
             <td></td>
           </tr>
         </tbody>
@@ -139,15 +142,16 @@ function downloadBlob(blob, fileName) {
 }
 
 function exportExcel() {
-  const headers = ['评委', '角色', ...entries.value.map(entryTitle), '正票', '负票', '净票', '配额'];
+  const headers = ['评委', '角色', ...entries.value.map(entryTitle), '正票', '负票', '净票', '正票额', '负票额'];
   const rows = judges.value.map((judge) => [
     judge.real_name || judge.username || '',
     judge.role_name || roleText(judge.project_role || judge.role),
     ...entries.value.map((entry) => voteDisplay(judge, entry.id)),
     judge.positiveUsed ?? judge.used ?? 0,
-    judge.negativeUsed ? `-${judge.negativeUsed}` : '',
+    judge.negativeUsed ? `-${judge.negativeUsed}` : 0,
     judge.netUsed ?? judge.used ?? 0,
-    judge.quota ?? ''
+    judge.quota ?? 0,
+    judge.negative_vote_quota ?? 0
   ]);
 
   if (entryTotals.value.length) {
@@ -161,6 +165,7 @@ function exportExcel() {
       totalPositive.value,
       totalNegative.value,
       totalNet.value,
+      '',
       ''
     ]);
   }

@@ -5,6 +5,7 @@ const cors = require('cors');
 const path = require('path');
 const { initDatabase, getDb } = require('./db');
 const { initSchema } = require('./db/schema');
+const { syncProjectsStartStatus } = require('./services/projectService');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -51,6 +52,14 @@ async function start() {
   await initDatabase();
   const db = getDb();
   initSchema(db);
+  syncProjectsStartStatus();
+  setInterval(() => {
+    try {
+      syncProjectsStartStatus();
+    } catch (err) {
+      console.error('自动开始项目同步失败:', err);
+    }
+  }, 30 * 1000);
 
   // API routes
   app.use('/api/auth', require('./routes/auth'));

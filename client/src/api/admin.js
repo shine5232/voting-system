@@ -85,6 +85,12 @@ export const adminApi = {
   downloadProjectJudgeTemplate(projectId) {
     return request.get(`/admin/projects/${projectId}/judges/template`, { responseType: 'blob' });
   },
+  exportProjectJudges(projectId) {
+    return request.get(`/admin/projects/${projectId}/judges/export`, { responseType: 'blob' });
+  },
+  clearProjectJudges(projectId) {
+    return request.delete(`/admin/projects/${projectId}/judges/clear`);
+  },
   bindProjectJudge(projectId, data) {
     return request.post(`/admin/projects/${projectId}/judges/bind`, data);
   },

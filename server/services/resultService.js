@@ -322,6 +322,7 @@ function buildProjectDetail(projectId) {
       pj.judge_id,
       pj.project_role,
       pj.quota,
+      pj.negative_vote_quota,
       pj.used_quota,
       pj.finished_flag,
       pj.status,

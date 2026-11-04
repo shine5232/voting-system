@@ -1,6 +1,7 @@
 const { getDb } = require('../db');
 const { refreshJudgeUsage } = require('./projectJudgeService');
 const { WEIGHTED_GROUP_MODE, getSingleEntryMaxVotes } = require('./weightedGroupRule');
+const { syncProjectsStartStatus } = require('./projectService');
 
 function resolveJudgeId(authUser) {
   if (authUser?.judgeId) return Number(authUser.judgeId);
@@ -30,6 +31,7 @@ function getActiveProjectJudge(projectId, judgeId) {
 }
 
 function assertJudgeProjectAccess(projectId, judgeId) {
+  syncProjectsStartStatus();
   const project = getProject(projectId);
   if (!project) {
     throw new Error('项目不存在');
@@ -124,11 +126,14 @@ function validateVoteItems(projectId, judgeId, projectJudge, rule, items, voteMo
   const db = getDb();
   let singleEntryMax = Number(rule.single_entry_max_votes || 0);
   const allowNegativeVotes = voteMode === 'vote' && Number(rule.allow_negative_votes || 0) === 1;
-  const negativeVoteQuota = allowNegativeVotes ? Number(rule.negative_vote_quota || 0) : 0;
-  if (voteMode === WEIGHTED_GROUP_MODE) {
-    singleEntryMax = Number(projectJudge.single_entry_no_limit || 0)
-      ? 0
-      : getSingleEntryMaxVotes(projectJudge.quota, rule);
+  const negativeVoteQuota = allowNegativeVotes ? Number(projectJudge.negative_vote_quota || 0) : 0;
+  const negativeSingleEntryMax = allowNegativeVotes
+    ? (Number(projectJudge.negative_single_entry_no_limit || 0) ? 0 : Number(rule.negative_single_entry_max_votes || 0))
+    : 0;
+  if (Number(projectJudge.single_entry_no_limit || 0)) {
+    singleEntryMax = 0;
+  } else if (voteMode === WEIGHTED_GROUP_MODE) {
+    singleEntryMax = getSingleEntryMaxVotes(projectJudge.quota, rule);
   }
   for (const item of items) {
     if (!item.entryId) throw new Error('作品不能为空');
@@ -138,8 +143,8 @@ function validateVoteItems(projectId, judgeId, projectJudge, rule, items, voteMo
     if (!allowNegativeVotes && item.scoreValue < 0) {
       throw new Error('票数必须为非负整数');
     }
-    if (allowNegativeVotes && item.scoreValue < -negativeVoteQuota) {
-      throw new Error(`单作品最多可投 ${negativeVoteQuota} 张负票`);
+    if (allowNegativeVotes && negativeSingleEntryMax > 0 && item.scoreValue < -negativeSingleEntryMax) {
+      throw new Error(`单作品最多可投 ${negativeSingleEntryMax} 张负票`);
     }
     if (singleEntryMax > 0 && item.scoreValue > singleEntryMax) {
       throw new Error(`单作品最多可投 ${singleEntryMax} 票`);
