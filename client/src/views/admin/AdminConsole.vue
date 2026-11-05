@@ -96,6 +96,10 @@
                   <template #icon><LinkOutlined /></template>
                   复制投票链接
                 </a-button>
+                <a-button @click="openCopyProject">
+                  <template #icon><CopyOutlined /></template>
+                  复制项目
+                </a-button>
                 <a-button @click="confirmAction('确认生成二维码', '确认生成当前项目投票链接二维码？', showQrCode)">
                   <template #icon><QrcodeOutlined /></template>
                   生成二维码
@@ -512,6 +516,41 @@
       </form>
     </div>
 
+    <div v-if="copyModal.visible" class="modal-mask">
+      <form class="modal-card" @submit.prevent="submitCopy">
+        <h3>复制项目</h3>
+        <p class="copy-summary">来源：{{ copyForm.sourceName }}。将复制 {{ copyForm.entryCount }} 个作品、{{ copyForm.judgeCount }} 个评委绑定，包含停用数据。</p>
+        <div class="form-grid">
+          <label><span>项目名称</span><input v-model="copyForm.projectName" required /></label>
+          <label><span>比赛主题</span><input v-model="copyForm.themeName" /></label>
+          <label><span>投票模式</span><input :value="voteModeText(copyForm.voteMode)" readonly /></label>
+          <label>
+            <span>开始时间</span>
+            <a-date-picker
+              v-model:value="copyForm.startAtValue"
+              show-time
+              value-format="YYYY-MM-DD HH:mm:ss"
+              placeholder="选择开始时间"
+            />
+          </label>
+          <label>
+            <span>结束时间</span>
+            <a-date-picker
+              v-model:value="copyForm.endAtValue"
+              show-time
+              value-format="YYYY-MM-DD HH:mm:ss"
+              placeholder="选择结束时间"
+            />
+          </label>
+          <label class="wide"><span>说明</span><textarea v-model="copyForm.description"></textarea></label>
+        </div>
+        <div class="modal-actions">
+          <a-button type="button" @click="copyModal.visible = false"><template #icon><CloseOutlined /></template>取消</a-button>
+          <a-button type="primary" html-type="submit" :loading="copying"><template #icon><CopyOutlined /></template>确认复制</a-button>
+        </div>
+      </form>
+    </div>
+
     <div v-if="qrModal.visible" class="modal-mask">
       <div class="qr-card">
         <h3>项目投票二维码</h3>
@@ -536,6 +575,7 @@ import { message, Modal } from 'ant-design-vue';
 import QRCode from 'qrcode';
 import {
   CloseOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
@@ -588,6 +628,9 @@ const roleQuery = reactive({ keyword: '', status: '' });
 const ruleForm = reactive({});
 const modal = reactive({ type: '', editingId: 0 });
 const qrModal = reactive({ visible: false, dataUrl: '', link: '' });
+const copyModal = reactive({ visible: false });
+const copying = ref(false);
+const copyForm = reactive({});
 const projectForm = reactive({});
 const entryForm = reactive({});
 const judgeForm = reactive({});
@@ -775,6 +818,7 @@ function actionText(action) {
     import: '导入',
     bind: '绑定',
     change_status: '状态流转',
+    copy: '复制项目',
     lock: '锁榜',
     publish: '发布'
   }[action] || action;
@@ -1214,6 +1258,79 @@ async function reloadCurrent() {
     message.success('刷新成功');
   } catch (err) {
     message.error(err.response?.data?.message || '加载失败');
+  }
+}
+
+
+function voteModeText(mode) {
+  return { vote: '投票', score: '评分', weighted_group: '加权分组投票' }[mode] || mode || '';
+}
+
+function parseCopyTime(value) {
+  const text = String(value || '').trim();
+  if (!text) return NaN;
+  const normalized = text.includes('T') ? text : text.replace(' ', 'T');
+  const withTimezone = /(?:Z|[+-]\d{2}:\d{2})$/.test(normalized) ? normalized : `${normalized}+08:00`;
+  return new Date(withTimezone).getTime();
+}
+
+function openCopyProject() {
+  if (!selectedProject.value) {
+    message.error('请先选择项目');
+    return;
+  }
+  assignForm(copyForm, {
+    sourceName: selectedProject.value.project_name || '',
+    projectName: `${selectedProject.value.project_name || ''}-副本`,
+    themeName: selectedProject.value.theme_name || '',
+    description: selectedProject.value.description || '',
+    voteMode: selectedProject.value.vote_mode || '',
+    startAtValue: '',
+    endAtValue: '',
+    entryCount: Number(selectedProject.value.entry_count || 0),
+    judgeCount: Number(selectedProject.value.judge_count || 0)
+  });
+  copyModal.visible = true;
+}
+
+async function submitCopy() {
+  if (copying.value) return;
+  const projectName = String(copyForm.projectName || '').trim();
+  const startAt = copyForm.startAtValue || '';
+  const endAt = copyForm.endAtValue || '';
+  if (!projectName) {
+    message.error('项目名称不能为空');
+    return;
+  }
+  if (!startAt || !endAt) {
+    message.error('请填写开始时间和结束时间');
+    return;
+  }
+  const startTime = parseCopyTime(startAt);
+  const endTime = parseCopyTime(endAt);
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) {
+    message.error('结束时间必须晚于开始时间');
+    return;
+  }
+  copying.value = true;
+  try {
+    const res = await adminApi.copyProject(selectedProjectId.value, {
+      projectName,
+      themeName: String(copyForm.themeName || '').trim(),
+      description: copyForm.description || '',
+      startAt,
+      endAt
+    });
+    const newId = res.data.data?.project?.id;
+    message.success(res.data.message || '复制成功');
+    copyModal.visible = false;
+    if (newId) selectedProjectId.value = newId;
+    await loadProjects();
+    await loadProjectTab();
+  } catch (err) {
+    message.error(err.response?.data?.message || '复制失败');
+  } finally {
+    copying.value = false;
   }
 }
 
@@ -1913,6 +2030,11 @@ textarea:focus {
 .modal-card h3 {
   margin-bottom: 16px;
   font-size: 18px;
+}
+.copy-summary {
+  margin: -6px 0 14px;
+  color: #475467;
+  line-height: 1.6;
 }
 .modal-actions {
   display: flex;

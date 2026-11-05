@@ -232,6 +232,200 @@ function updateProject(projectId, payload) {
   return getProjectDetail(projectId);
 }
 
+function isProjectNameConflict(err) {
+  const message = String(err && err.message || '');
+  return message.includes('UNIQUE constraint failed') && message.includes('projects');
+}
+
+function copyProject(projectId, payload = {}) {
+  const db = getDb();
+  const source = db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL').get(projectId);
+  if (!source) {
+    throw new Error('项目不存在');
+  }
+
+  const projectName = String(payload.projectName || '').trim();
+  if (!projectName) {
+    throw new Error('项目名称不能为空');
+  }
+  const themeName = payload.themeName === undefined || payload.themeName === null
+    ? String(source.theme_name || '')
+    : String(payload.themeName).trim();
+  const description = payload.description === undefined || payload.description === null
+    ? String(source.description || '')
+    : String(payload.description);
+  const startAt = String(payload.startAt || '').trim();
+  const endAt = String(payload.endAt || '').trim();
+  if (!startAt) {
+    throw new Error('请填写开始时间');
+  }
+  if (!endAt) {
+    throw new Error('请填写结束时间');
+  }
+  const startTime = parseProjectTime(startAt);
+  const endTime = parseProjectTime(endAt);
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) {
+    throw new Error('开始时间或结束时间无效');
+  }
+  if (endTime <= startTime) {
+    throw new Error('结束时间必须晚于开始时间');
+  }
+
+  const duplicated = db.prepare(`
+    SELECT id
+    FROM projects
+    WHERE project_name = ? AND theme_name = ? AND deleted_at IS NULL
+  `).get(projectName, themeName);
+  if (duplicated) {
+    throw new Error('项目名称和比赛主题已存在，请修改后再复制');
+  }
+
+  const rule = db.prepare('SELECT * FROM project_rules WHERE project_id = ?').get(projectId);
+  if (!rule) {
+    throw new Error('源项目缺少规则，无法复制');
+  }
+
+  const entries = db.prepare(`
+    SELECT *
+    FROM entries
+    WHERE project_id = ?
+    ORDER BY sort_order, id
+  `).all(projectId);
+  const bindings = db.prepare(`
+    SELECT pj.*, j.id AS judge_row_id, j.deleted_at AS judge_deleted_at
+    FROM project_judges pj
+    LEFT JOIN judges j ON j.id = pj.judge_id
+    WHERE pj.project_id = ?
+    ORDER BY pj.id
+  `).all(projectId);
+
+  const nowSql = "datetime('now', 'localtime')";
+  const insertProject = db.prepare(`
+    INSERT INTO projects (
+      project_name, theme_name, vote_mode, status, result_status,
+      description, start_at, end_at, total_pool, created_at, updated_at
+    ) VALUES (?, ?, ?, 'draft', 'unpublished', ?, ?, ?, 0, ${nowSql}, ${nowSql})
+  `);
+  const insertRule = db.prepare(`
+    INSERT INTO project_rules (
+      project_id, vote_mode, score_min, score_max, must_score_all_entries,
+      must_use_all_votes, allow_draft_save, allow_modify_before_end,
+      single_entry_max_votes, single_entry_max_ratio,
+      allow_negative_votes, negative_vote_quota, negative_single_entry_max_votes,
+      group_weight_expert, group_weight_guest, group_weight_shareholder,
+      group_weights_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
+  `);
+  const insertEntry = db.prepare(`
+    INSERT INTO entries (
+      project_id, entry_name, team_name, department_name, leader_name,
+      member_names, description, attachment_url, sort_order, status,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
+  `);
+  const insertBinding = db.prepare(`
+    INSERT INTO project_judges (
+      project_id, judge_id, project_role, quota, negative_vote_quota,
+      negative_single_entry_no_limit, single_entry_no_limit, used_quota,
+      status, finished_flag, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ${nowSql}, ${nowSql})
+  `);
+
+  const tx = db.transaction(() => {
+    const projectResult = insertProject.run(
+      projectName,
+      themeName,
+      source.vote_mode,
+      description,
+      startAt,
+      endAt
+    );
+    const newProjectId = projectResult.lastInsertRowid;
+    insertRule.run(
+      newProjectId,
+      rule.vote_mode || source.vote_mode,
+      rule.score_min ?? 0,
+      rule.score_max ?? 100,
+      rule.must_score_all_entries ?? 1,
+      rule.must_use_all_votes ?? 1,
+      rule.allow_draft_save ?? 1,
+      rule.allow_modify_before_end ?? 1,
+      rule.single_entry_max_votes ?? 0,
+      rule.single_entry_max_ratio ?? 0.2,
+      rule.allow_negative_votes ?? 0,
+      rule.negative_vote_quota ?? 0,
+      rule.negative_single_entry_max_votes ?? 0,
+      rule.group_weight_expert ?? 0,
+      rule.group_weight_guest ?? 0,
+      rule.group_weight_shareholder ?? 0,
+      rule.group_weights_json || '{}'
+    );
+    for (const entry of entries) {
+      insertEntry.run(
+        newProjectId,
+        entry.entry_name,
+        entry.team_name || '',
+        entry.department_name || '',
+        entry.leader_name || '',
+        entry.member_names || '',
+        entry.description || '',
+        entry.attachment_url || '',
+        Number(entry.sort_order || 0),
+        entry.status || 'active'
+      );
+    }
+
+    let boundJudgeCount = 0;
+    let skippedDeletedJudgeCount = 0;
+    for (const binding of bindings) {
+      if (!binding.judge_row_id || binding.judge_deleted_at) {
+        skippedDeletedJudgeCount += 1;
+        continue;
+      }
+      insertBinding.run(
+        newProjectId,
+        binding.judge_id,
+        binding.project_role || 'judge',
+        Number(binding.quota || 0),
+        Number(binding.negative_vote_quota || 0),
+        Number(binding.negative_single_entry_no_limit || 0),
+        Number(binding.single_entry_no_limit || 0),
+        binding.status || 'active'
+      );
+      boundJudgeCount += 1;
+    }
+
+    recalculateProjectPool(newProjectId);
+    return {
+      projectId: newProjectId,
+      entryCount: entries.length,
+      boundJudgeCount,
+      skippedDeletedJudgeCount
+    };
+  });
+
+  let copied;
+  try {
+    copied = tx();
+  } catch (err) {
+    if (isProjectNameConflict(err)) {
+      throw new Error('项目名称和比赛主题已存在，请修改后再复制');
+    }
+    throw err;
+  }
+
+  db.save();
+  const project = getProjectDetail(copied.projectId);
+  return {
+    project,
+    summary: {
+      entryCount: copied.entryCount,
+      boundJudgeCount: copied.boundJudgeCount,
+      skippedDeletedJudgeCount: copied.skippedDeletedJudgeCount
+    }
+  };
+}
+
 function deleteProject(projectId) {
   const db = getDb();
   const project = db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL').get(projectId);
@@ -342,6 +536,7 @@ module.exports = {
   updateProject,
   deleteProject,
   changeProjectStatus,
+  copyProject,
   recalculateProjectPool,
   normalizeStatus
 };

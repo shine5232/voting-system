@@ -9,7 +9,8 @@ const {
   createProject,
   updateProject,
   deleteProject,
-  changeProjectStatus
+  changeProjectStatus,
+  copyProject
 } = require('../services/projectService');
 
 router.use(adminAuthMiddleware);
@@ -130,6 +131,37 @@ router.put('/:id/status', (req, res) => {
   } catch (err) {
     console.error('更新项目状态失败:', err);
     res.status(400).json(fail(err.message || '状态更新失败'));
+  }
+});
+
+
+router.post('/:id/copy', (req, res) => {
+  try {
+    const projectId = Number(req.params.id);
+    const before = getProjectDetail(projectId);
+    if (!before) {
+      return res.status(404).json(fail('项目不存在', 404));
+    }
+    const result = copyProject(projectId, req.body || {});
+    const summary = result.summary || {};
+    const copiedMessage = summary.skippedDeletedJudgeCount
+      ? `已复制 ${summary.entryCount} 个作品、${summary.boundJudgeCount} 个评委绑定，跳过 ${summary.skippedDeletedJudgeCount} 个已删除评委`
+      : `已复制 ${summary.entryCount} 个作品、${summary.boundJudgeCount} 个评委绑定`;
+    writeAdminLog({
+      adminId: req.admin.adminId,
+      moduleName: 'project',
+      actionType: 'copy',
+      targetType: 'project',
+      targetId: result.project && result.project.id ? result.project.id : 0,
+      beforeData: { id: before.id, project_name: before.project_name },
+      afterData: result,
+      ipAddress: req.ip || ''
+    });
+    res.json(success(result, copiedMessage));
+  } catch (err) {
+    const status = err.message === '项目不存在' ? 404 : 400;
+    console.error('复制项目失败:', err);
+    res.status(status).json(fail(err.message || '复制失败', status));
   }
 });
 

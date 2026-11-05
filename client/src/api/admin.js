@@ -22,6 +22,9 @@ export const adminApi = {
   changeProjectStatus(id, status) {
     return request.put(`/admin/projects/${id}/status`, { status });
   },
+  copyProject(id, data) {
+    return request.post(`/admin/projects/${id}/copy`, data);
+  },
   getRule(projectId) {
     return request.get(`/admin/projects/${projectId}/rules`);
   },
