@@ -638,6 +638,7 @@ const bindForm = reactive({});
 const roleForm = reactive({});
 
 const WEIGHTED_GROUP_MODE = 'weighted_group';
+const QR_LOGO_URL = '/fangpian-logo.png';
 
 const projectTabs = [
   { key: 'entries', label: '作品', icon: UnorderedListOutlined },
@@ -900,20 +901,66 @@ async function showQrCode() {
   }
   try {
     qrModal.link = link;
-    qrModal.dataUrl = await QRCode.toDataURL(link, {
-      width: 280,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-      color: {
-        dark: '#111827',
-        light: '#ffffff'
-      }
-    });
+    qrModal.dataUrl = await createQrDataUrl(link);
     qrModal.visible = true;
     message.success('二维码已生成');
   } catch (err) {
     message.error('二维码生成失败');
   }
+}
+
+async function createQrDataUrl(link) {
+  const qrSize = 560;
+  const qrDataUrl = await QRCode.toDataURL(link, {
+    width: qrSize,
+    margin: 2,
+    errorCorrectionLevel: 'H',
+    color: {
+      dark: '#111827',
+      light: '#ffffff'
+    }
+  });
+
+  const qrImage = await loadImage(qrDataUrl);
+  const logoImage = await loadImage(QR_LOGO_URL);
+  const canvas = document.createElement('canvas');
+  canvas.width = qrSize;
+  canvas.height = qrSize;
+  const context = canvas.getContext('2d');
+  context.drawImage(qrImage, 0, 0, qrSize, qrSize);
+
+  const logoBoxSize = 128;
+  const logoBoxX = (qrSize - logoBoxSize) / 2;
+  const logoBoxY = (qrSize - logoBoxSize) / 2;
+  const logoPadding = 10;
+  const logoAreaSize = logoBoxSize - logoPadding * 2;
+  const logoScale = Math.min(
+    logoAreaSize / logoImage.width,
+    logoAreaSize / logoImage.height
+  );
+  const logoWidth = logoImage.width * logoScale;
+  const logoHeight = logoImage.height * logoScale;
+
+  context.fillStyle = '#ffffff';
+  context.fillRect(logoBoxX, logoBoxY, logoBoxSize, logoBoxSize);
+  context.drawImage(
+    logoImage,
+    logoBoxX + (logoBoxSize - logoWidth) / 2,
+    logoBoxY + (logoBoxSize - logoHeight) / 2,
+    logoWidth,
+    logoHeight
+  );
+
+  return canvas.toDataURL('image/png');
+}
+
+function loadImage(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = reject;
+    image.src = source;
+  });
 }
 
 function downloadQrCode() {
