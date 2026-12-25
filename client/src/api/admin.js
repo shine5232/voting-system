@@ -40,6 +40,9 @@ export const adminApi = {
   updateEntry(id, data) {
     return request.put(`/admin/entries/${id}`, data);
   },
+  updateEntryCardCount(id, cardCount) {
+    return request.put(`/admin/entries/${id}/cards`, { cardCount });
+  },
   disableEntry(id) {
     return request.delete(`/admin/entries/${id}`);
   },

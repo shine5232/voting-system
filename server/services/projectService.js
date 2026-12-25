@@ -134,11 +134,12 @@ function getProjectDetail(projectId) {
   const counts = db.prepare(`
     SELECT
       COALESCE((SELECT COUNT(*) FROM entries WHERE project_id = ?), 0) AS entry_count,
+      (SELECT COUNT(*) FROM entries WHERE project_id = ? AND status = 'active') AS active_entry_count,
       COALESCE((SELECT COUNT(*) FROM project_judges pj JOIN judges j ON j.id = pj.judge_id WHERE pj.project_id = ? AND j.deleted_at IS NULL), 0) AS judge_count,
       COALESCE((SELECT COUNT(*) FROM project_judges pj JOIN judges j ON j.id = pj.judge_id WHERE pj.project_id = ? AND pj.status = 'active' AND j.status = 'active' AND j.deleted_at IS NULL), 0) AS active_judge_count,
       COALESCE((SELECT COUNT(*) FROM evaluation_records WHERE project_id = ?), 0) AS evaluation_count,
       COALESCE((SELECT SUM(pj.quota) FROM project_judges pj JOIN judges j ON j.id = pj.judge_id WHERE pj.project_id = ? AND pj.status = 'active' AND j.status = 'active' AND j.deleted_at IS NULL), 0) AS pool_total
-  `).get(projectId, projectId, projectId, projectId, projectId);
+  `).get(projectId, projectId, projectId, projectId, projectId, projectId);
 
   return { ...project, rule, ...counts };
 }
@@ -313,15 +314,16 @@ function copyProject(projectId, payload = {}) {
       single_entry_max_votes, single_entry_max_ratio,
       allow_negative_votes, negative_vote_quota, negative_single_entry_max_votes,
       group_weight_expert, group_weight_guest, group_weight_shareholder,
-      group_weights_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
+      group_weights_json, cards_enabled, card_score_per_card, card_score_type, card_rank_scores,
+      vote_score_type, vote_rank_scores, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
   `);
   const insertEntry = db.prepare(`
     INSERT INTO entries (
       project_id, entry_name, team_name, department_name, leader_name,
       member_names, description, attachment_url, sort_order, status,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
+      card_count, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
   `);
   const insertBinding = db.prepare(`
     INSERT INTO project_judges (
@@ -358,7 +360,13 @@ function copyProject(projectId, payload = {}) {
       rule.group_weight_expert ?? 0,
       rule.group_weight_guest ?? 0,
       rule.group_weight_shareholder ?? 0,
-      rule.group_weights_json || '{}'
+      rule.group_weights_json || '{}',
+      rule.cards_enabled ?? 0,
+      rule.card_score_per_card ?? 1,
+      rule.card_score_type ?? 'rank',
+      rule.card_rank_scores ?? '{}',
+      rule.vote_score_type ?? 'rank',
+      rule.vote_rank_scores ?? '{}'
     );
     for (const entry of entries) {
       insertEntry.run(
@@ -371,7 +379,8 @@ function copyProject(projectId, payload = {}) {
         entry.description || '',
         entry.attachment_url || '',
         Number(entry.sort_order || 0),
-        entry.status || 'active'
+        entry.status || 'active',
+        Number(entry.card_count || 0)
       );
     }
 

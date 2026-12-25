@@ -9,6 +9,7 @@ const {
   getEntry,
   createEntry,
   updateEntry,
+  updateEntryCardCount,
   disableEntry,
   importEntries,
   exportEntries,
@@ -73,6 +74,32 @@ router.put('/entries/:id', (req, res) => {
   } catch (err) {
     console.error('更新作品失败:', err);
     res.status(400).json(fail(err.message || '保存失败'));
+  }
+});
+
+router.put('/entries/:id/cards', (req, res) => {
+  try {
+    const entryId = Number(req.params.id);
+    const result = updateEntryCardCount(entryId, req.body || {});
+    writeAdminLog({
+      adminId: req.admin.adminId,
+      moduleName: 'entry',
+      actionType: 'update',
+      targetType: 'entry',
+      targetId: entryId,
+      beforeData: { projectId: result.projectId, cardCount: result.before.card_count },
+      afterData: { projectId: result.projectId, cardCount: result.after.card_count },
+      ipAddress: req.ip || ''
+    });
+    try {
+      const { broadcastSummary } = require('../index');
+      broadcastSummary(result.projectId);
+    } catch (err) {}
+    res.json(success(result.after, '卡牌数量已保存'));
+  } catch (err) {
+    console.error('更新作品卡牌数量失败:', err);
+    const status = err.message === '作品不存在' ? 404 : 400;
+    res.status(status).json(fail(err.message || '保存失败', status));
   }
 });
 

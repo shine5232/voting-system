@@ -1,5 +1,7 @@
 const { getDb } = require('../db');
 const { getProjectDetail } = require('./projectService');
+const { buildCardScores } = require('./cardScoring');
+const { buildRankScores } = require('./rankScoring');
 const {
   WEIGHTED_GROUP_MODE,
   buildWeightedGroups
@@ -183,7 +185,7 @@ function buildProjectSummary(projectId) {
   const project = getProject(projectId);
   const rule = db.prepare('SELECT * FROM project_rules WHERE project_id = ?').get(projectId);
   const entries = db.prepare(`
-    SELECT id, entry_name, team_name, department_name, leader_name, sort_order
+    SELECT id, entry_name, team_name, department_name, leader_name, sort_order, card_count
     FROM entries
     WHERE project_id = ? AND status = 'active'
     ORDER BY sort_order ASC, id ASC
@@ -266,7 +268,23 @@ function buildProjectSummary(projectId) {
     };
   });
 
-  entryScores.sort((a, b) => b.adjustedTotalScore - a.adjustedTotalScore || a.sortOrder - b.sortOrder || a.entryId - b.entryId);
+  const cardScorePerCard = Number(rule?.card_score_per_card ?? 1);
+  const cardsEnabled = Number(rule?.cards_enabled || 0) === 1;
+  const cardScoreType = rule?.card_score_type ?? 'rank';
+  const cardScores = buildCardScores(entries, rule);
+  const voteScoreType = rule?.vote_score_type ?? 'rank';
+  const voteScores = new Map(entryScores.map((entry) => [entry.entryId, roundScore(entry.adjustedTotalScore)]));
+  const voteRanks = voteScoreType === 'rank' ? buildRankScores(voteScores, rule?.vote_rank_scores) : null;
+  for (const entry of entryScores) {
+    entry.voteScore = voteScores.get(entry.entryId);
+    const voteRank = voteRanks?.get(entry.entryId);
+    entry.voteRank = voteRank?.rank ?? null;
+    entry.votePoints = voteRanks ? (voteRank?.points ?? 0) : entry.voteScore;
+    Object.assign(entry, cardScores.get(entry.entryId));
+    entry.finalScore = roundScore(entry.votePoints + entry.cardScore);
+  }
+
+  entryScores.sort((a, b) => b.finalScore - a.finalScore || a.sortOrder - b.sortOrder || a.entryId - b.entryId);
   entryScores.forEach((entry, index) => {
     entry.rank = index + 1;
   });
@@ -285,7 +303,11 @@ function buildProjectSummary(projectId) {
       status: project.status,
       resultStatus: project.result_status,
       description: project.description,
-      totalPool: totalQuota
+      totalPool: totalQuota,
+      voteScoreType,
+      cardsEnabled,
+      cardScoreType,
+      cardScorePerCard
     },
     rule,
     totalVotes,
@@ -309,8 +331,9 @@ function buildProjectDetail(projectId) {
   const db = getDb();
   const project = getProject(projectId);
   const rule = db.prepare('SELECT * FROM project_rules WHERE project_id = ?').get(projectId);
+  const summaryEntries = new Map(buildProjectSummary(projectId).entries.map((entry) => [Number(entry.entryId), entry]));
   const entries = db.prepare(`
-    SELECT id, entry_name, team_name, department_name, leader_name, sort_order
+    SELECT id, entry_name, team_name, department_name, leader_name, sort_order, card_count
     FROM entries
     WHERE project_id = ? AND status = 'active'
     ORDER BY sort_order ASC, id ASC
@@ -404,7 +427,8 @@ function buildProjectDetail(projectId) {
       entryId: entry.id,
       positiveTotal,
       negativeTotal,
-      netTotal
+      netTotal,
+      ...(summaryEntries.get(Number(entry.id)) || {})
     };
   });
 

@@ -41,6 +41,8 @@ router.put('/:projectId/rules', (req, res) => {
       afterData: after,
       ipAddress: req.ip || ''
     });
+    const { broadcastSummary } = require('../index');
+    broadcastSummary(projectId);
     res.json(success(after, '规则已保存'));
   } catch (err) {
     console.error('保存项目规则失败:', err);

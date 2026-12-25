@@ -1,6 +1,7 @@
 const XLSX = require('xlsx');
 const { getDb } = require('../db');
 const { getProjectDetail, recalculateProjectPool } = require('./projectService');
+const { buildCardScores } = require('./cardScoring');
 
 function assertEntryEditable(projectId) {
   const project = getProjectDetail(projectId);
@@ -53,12 +54,23 @@ function listEntries(projectId, { keyword = '', status = '' } = {}) {
     params.push(status);
   }
 
-  return db.prepare(`
+  const entries = db.prepare(`
     SELECT *
     FROM entries
     WHERE ${where.join(' AND ')}
     ORDER BY sort_order ASC, id ASC
   `).all(...params);
+  if (Number(project.rule?.cards_enabled) !== 1) return entries;
+
+  const activeEntries = keyword || status
+    ? db.prepare("SELECT id, card_count FROM entries WHERE project_id = ? AND status = 'active'").all(projectId)
+    : entries.filter((entry) => entry.status === 'active');
+  const cardScores = buildCardScores(activeEntries, project.rule);
+  return entries.map((entry) => ({
+    ...entry,
+    card_rank: cardScores.get(entry.id)?.cardRank ?? null,
+    card_score: cardScores.get(entry.id)?.cardScore ?? 0
+  }));
 }
 
 function getEntry(entryId) {
@@ -123,6 +135,39 @@ function updateEntry(entryId, payload) {
   recalculateProjectPool(before.project_id);
   db.save();
   return getEntry(entryId);
+}
+
+function updateEntryCardCount(entryId, payload) {
+  const db = getDb();
+  const before = getEntry(entryId);
+  if (!before) {
+    throw new Error('作品不存在');
+  }
+
+  const project = getProjectDetail(before.project_id);
+  if (!project) {
+    throw new Error('项目不存在');
+  }
+  if (project.status !== 'voting') {
+    throw new Error('仅投票期间允许维护卡牌数量');
+  }
+  if (!Number(project.rule?.cards_enabled || 0)) {
+    throw new Error('当前项目未启用卡牌功能');
+  }
+
+  const rawCardCount = payload.cardCount ?? payload.card_count;
+  const cardCount = Number(rawCardCount);
+  if (rawCardCount === undefined || rawCardCount === '' || !Number.isSafeInteger(cardCount) || cardCount < 0) {
+    throw new Error('卡牌数量必须为非负整数');
+  }
+
+  db.prepare(`
+    UPDATE entries
+    SET card_count = ?, updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(cardCount, entryId);
+  db.save();
+  return { before, after: getEntry(entryId), projectId: Number(before.project_id) };
 }
 
 function disableEntry(entryId) {
@@ -243,6 +288,9 @@ function importEntries(projectId, payload, adminId) {
 }
 
 function exportEntries(projectId) {
+  const db = getDb();
+  const rule = db.prepare('SELECT cards_enabled, card_score_type FROM project_rules WHERE project_id = ?').get(projectId);
+  const cardsEnabled = Number(rule?.cards_enabled || 0) === 1;
   const rows = listEntries(projectId).map((entry) => ({
     作品名称: entry.entry_name,
     团队名称: entry.team_name,
@@ -252,7 +300,12 @@ function exportEntries(projectId) {
     作品简介: entry.description,
     附件链接: entry.attachment_url,
     排序号: entry.sort_order,
-    状态: entry.status
+    状态: entry.status,
+    ...(cardsEnabled ? {
+      卡牌数量: Number(entry.card_count || 0),
+      ...(rule.card_score_type === 'rank' ? { 卡牌排名: entry.card_rank } : {}),
+      卡牌分: entry.card_score
+    } : {})
   }));
   const worksheet = XLSX.utils.json_to_sheet(rows);
   const workbook = XLSX.utils.book_new();
@@ -281,6 +334,7 @@ module.exports = {
   getEntry,
   createEntry,
   updateEntry,
+  updateEntryCardCount,
   disableEntry,
   importEntries,
   exportEntries,

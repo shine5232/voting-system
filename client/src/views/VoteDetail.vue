@@ -3,12 +3,24 @@
     <header class="detail-header">
       <h1 class="page-title">{{ projectTitle }}</h1>
       <div class="header-actions">
-        <span class="stat-text">评委 {{ judges.length }} 人 · 作品 {{ entries.length }} 个</span>
-        <button class="export-button" type="button" :disabled="loading || !judges.length" @click="exportExcel">
+        <span class="stat-text">显示 {{ filteredJudges.length }} / {{ judges.length }} 位评委 · 作品 {{ entries.length }} 个</span>
+        <button class="export-button" type="button" :disabled="loading || !filteredJudges.length" @click="exportExcel">
           导出Excel
         </button>
       </div>
     </header>
+
+    <form class="search-bar" @submit.prevent>
+      <label for="judge-search">评委搜索</label>
+      <input
+        id="judge-search"
+        v-model.trim="judgeSearch"
+        type="search"
+        placeholder="输入评委姓名或账号"
+        autocomplete="off"
+      />
+      <button v-if="judgeSearch" type="button" class="clear-search" @click="judgeSearch = ''">清空</button>
+    </form>
 
     <div v-if="loading" style="text-align: center; padding: 40px; color: var(--text-secondary)">
       加载中...
@@ -31,7 +43,7 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="judge in judges" :key="judge.projectJudgeId || judge.userId">
+          <tr v-for="judge in filteredJudges" :key="judge.projectJudgeId || judge.userId">
             <td class="sticky-left">{{ judge.real_name || judge.username }}</td>
             <td class="tag-role">
               {{ judge.role_name || roleText(judge.project_role || judge.role) }}
@@ -62,6 +74,48 @@
             <td></td>
             <td></td>
           </tr>
+          <tr v-if="entryTotals.length" class="total-row">
+            <td class="sticky-left">作品得分</td>
+            <td>评委投票分</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.voteScore ?? 0 }}</td>
+            <td colspan="5"></td>
+          </tr>
+          <tr v-if="showVoteRank && entryTotals.length" class="total-row">
+            <td class="sticky-left">评委计分</td>
+            <td>排名</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.voteRank ?? '—' }}</td>
+            <td colspan="5"></td>
+          </tr>
+          <tr v-if="showVoteRank && entryTotals.length" class="total-row">
+            <td class="sticky-left">评委计分</td>
+            <td>排名积分</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.votePoints ?? 0 }}</td>
+            <td colspan="5"></td>
+          </tr>
+          <tr v-if="cardsEnabled && entryTotals.length" class="total-row">
+            <td class="sticky-left">卡牌</td>
+            <td>数量</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.cardCount ?? 0 }}</td>
+            <td colspan="5"></td>
+          </tr>
+          <tr v-if="showCardRank && entryTotals.length" class="total-row">
+            <td class="sticky-left">卡牌</td>
+            <td>排名</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.cardRank ?? '—' }}</td>
+            <td colspan="5"></td>
+          </tr>
+          <tr v-if="cardsEnabled && entryTotals.length" class="total-row">
+            <td class="sticky-left">卡牌</td>
+            <td>卡牌分</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.cardScore ?? 0 }}</td>
+            <td colspan="5"></td>
+          </tr>
+          <tr v-if="entryTotals.length" class="total-row">
+            <td class="sticky-left">最终得分</td>
+            <td>总分</td>
+            <td v-for="entry in entries" :key="entry.id">{{ totalFor(entry.id)?.finalScore ?? totalFor(entry.id)?.voteScore ?? 0 }}</td>
+            <td colspan="5"></td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -80,11 +134,24 @@ import { voteApi } from '../api/vote';
 const judges = ref([]);
 const entries = ref([]);
 const project = ref(null);
+const rule = ref(null);
 const entryTotals = ref([]);
 const loading = ref(true);
+const judgeSearch = ref('');
 const route = useRoute();
 const projectId = computed(() => Number(route.params.projectId || route.query.projectId || 0));
 const projectTitle = computed(() => project.value?.project_name ? `${project.value.project_name}投票明细` : '投票明细');
+const cardsEnabled = computed(() => Number(rule.value?.cards_enabled || 0) === 1);
+const showCardRank = computed(() => cardsEnabled.value && rule.value?.card_score_type === 'rank');
+const showVoteRank = computed(() => rule.value?.vote_score_type === 'rank');
+const filteredJudges = computed(() => {
+  const keyword = judgeSearch.value.toLocaleLowerCase();
+  if (!keyword) return judges.value;
+  return judges.value.filter((judge) => (
+    String(judge.real_name || '').toLocaleLowerCase().includes(keyword)
+    || String(judge.username || '').toLocaleLowerCase().includes(keyword)
+  ));
+});
 
 const totalPositive = computed(() => judges.value.reduce((sum, judge) => sum + Number(judge.positiveUsed ?? judge.used ?? 0), 0));
 const totalNegative = computed(() => judges.value.reduce((sum, judge) => sum - Number(judge.negativeUsed || 0), 0));
@@ -143,7 +210,7 @@ function downloadBlob(blob, fileName) {
 
 function exportExcel() {
   const headers = ['评委', '角色', ...entries.value.map(entryTitle), '正票', '负票', '净票', '正票额', '负票额'];
-  const rows = judges.value.map((judge) => [
+  const rows = filteredJudges.value.map((judge) => [
     judge.real_name || judge.username || '',
     judge.role_name || roleText(judge.project_role || judge.role),
     ...entries.value.map((entry) => voteDisplay(judge, entry.id)),
@@ -168,6 +235,45 @@ function exportExcel() {
       '',
       ''
     ]);
+    rows.push([
+      '作品得分',
+      '评委投票分',
+      ...entries.value.map((entry) => totalFor(entry.id)?.voteScore ?? 0),
+      '', '', '', '', ''
+    ]);
+    if (showVoteRank.value) {
+      rows.push(
+        ['评委计分', '排名', ...entries.value.map((entry) => totalFor(entry.id)?.voteRank ?? ''), '', '', '', '', ''],
+        ['评委计分', '排名积分', ...entries.value.map((entry) => totalFor(entry.id)?.votePoints ?? 0), '', '', '', '', '']
+      );
+    }
+    if (cardsEnabled.value) {
+      rows.push([
+        '卡牌',
+        '数量',
+        ...entries.value.map((entry) => totalFor(entry.id)?.cardCount ?? 0),
+        '', '', '', '', ''
+      ]);
+      if (showCardRank.value) {
+        rows.push([
+          '卡牌', '排名',
+          ...entries.value.map((entry) => totalFor(entry.id)?.cardRank ?? ''),
+          '', '', '', '', ''
+        ]);
+      }
+      rows.push([
+        '卡牌',
+        '卡牌分',
+        ...entries.value.map((entry) => totalFor(entry.id)?.cardScore ?? 0),
+        '', '', '', '', ''
+      ]);
+    }
+    rows.push([
+      '最终得分',
+      '总分',
+      ...entries.value.map((entry) => totalFor(entry.id)?.finalScore ?? totalFor(entry.id)?.voteScore ?? 0),
+      '', '', '', '', ''
+    ]);
   }
 
   const tableHtml = `
@@ -190,6 +296,7 @@ onMounted(async () => {
     if (res.data.success) {
       const data = res.data.data || {};
       project.value = data.project || null;
+      rule.value = data.rule || null;
       judges.value = data.judges || [];
       entries.value = data.entries || data.teams || [];
       entryTotals.value = data.entryTotals || [];
@@ -231,6 +338,40 @@ onMounted(async () => {
   font-size: 12px;
   color: var(--text-secondary);
   font-weight: 600;
+}
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 0 0 10px;
+}
+.search-bar label {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+.search-bar input {
+  width: min(280px, 55vw);
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-primary);
+  background: #fff;
+}
+.search-bar input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent-brand) 22%, transparent);
+  border-color: var(--accent-brand);
+}
+.clear-search {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-secondary);
+  background: #fff;
+  cursor: pointer;
 }
 .export-button {
   height: 32px;

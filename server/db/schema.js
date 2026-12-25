@@ -122,6 +122,12 @@ function rebuildWeightedModeTables(db) {
         group_weight_guest REAL NOT NULL DEFAULT 0.3,
         group_weight_shareholder REAL NOT NULL DEFAULT 0.2,
         group_weights_json TEXT NOT NULL DEFAULT '{}',
+        cards_enabled INTEGER NOT NULL DEFAULT 0,
+        card_score_per_card INTEGER NOT NULL DEFAULT 1,
+        card_score_type TEXT NOT NULL DEFAULT 'rank',
+        card_rank_scores TEXT NOT NULL DEFAULT '{}',
+        vote_score_type TEXT NOT NULL DEFAULT 'rank',
+        vote_rank_scores TEXT NOT NULL DEFAULT '{}',
         created_at TEXT DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT DEFAULT (datetime('now', 'localtime')),
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -136,6 +142,14 @@ function rebuildWeightedModeTables(db) {
     const hasAllowNegativeVotes = ruleColumns.includes('allow_negative_votes');
     const hasNegativeVoteQuota = ruleColumns.includes('negative_vote_quota');
     const hasNegativeSingleEntryMaxVotes = ruleColumns.includes('negative_single_entry_max_votes');
+    const hasCardsEnabled = ruleColumns.includes('cards_enabled');
+    const hasCardScorePerCard = ruleColumns.includes('card_score_per_card');
+    const cardScoreType = ruleColumns.includes('card_score_type') ? 'card_score_type'
+      : hasCardsEnabled ? "CASE WHEN cards_enabled = 1 THEN 'exchange' ELSE 'rank' END" : "'rank'";
+    const cardRankScores = ruleColumns.includes('card_rank_scores') ? 'card_rank_scores' : "'{}'";
+    const voteScoreType = ruleColumns.includes('vote_score_type') ? 'vote_score_type'
+      : "CASE WHEN project_id IN (SELECT id FROM projects WHERE status NOT IN ('draft', 'ready')) THEN 'vote' ELSE 'rank' END";
+    const voteRankScores = ruleColumns.includes('vote_rank_scores') ? 'vote_rank_scores' : "'{}'";
     db.exec(`
       INSERT INTO project_rules_new (
         id, project_id, vote_mode, score_min, score_max, must_score_all_entries,
@@ -143,7 +157,8 @@ function rebuildWeightedModeTables(db) {
         single_entry_max_ratio, allow_negative_votes, negative_vote_quota,
         negative_single_entry_max_votes,
         group_weight_expert, group_weight_guest, group_weight_shareholder,
-        group_weights_json,
+        group_weights_json, cards_enabled, card_score_per_card, card_score_type, card_rank_scores,
+        vote_score_type, vote_rank_scores,
         created_at, updated_at
       )
       SELECT
@@ -157,6 +172,10 @@ function rebuildWeightedModeTables(db) {
         ${hasGuestWeight ? 'COALESCE(group_weight_guest, 0.3)' : '0.3'},
         ${hasShareholderWeight ? 'COALESCE(group_weight_shareholder, 0.2)' : '0.2'},
         ${hasGroupWeightsJson ? "COALESCE(group_weights_json, '{}')" : "'{}'"},
+        ${hasCardsEnabled ? 'COALESCE(cards_enabled, 0)' : '0'},
+        ${hasCardScorePerCard ? 'COALESCE(card_score_per_card, 1)' : '1'},
+        ${cardScoreType}, ${cardRankScores},
+        ${voteScoreType}, ${voteRankScores},
         created_at, updated_at
       FROM project_rules;
     `);
@@ -299,6 +318,12 @@ function initSchema(db) {
       group_weight_guest REAL NOT NULL DEFAULT 0.3,
       group_weight_shareholder REAL NOT NULL DEFAULT 0.2,
       group_weights_json TEXT NOT NULL DEFAULT '{}',
+      cards_enabled INTEGER NOT NULL DEFAULT 0,
+      card_score_per_card INTEGER NOT NULL DEFAULT 1,
+      card_score_type TEXT NOT NULL DEFAULT 'rank',
+      card_rank_scores TEXT NOT NULL DEFAULT '{}',
+      vote_score_type TEXT NOT NULL DEFAULT 'rank',
+      vote_rank_scores TEXT NOT NULL DEFAULT '{}',
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -315,6 +340,7 @@ function initSchema(db) {
       member_names TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
       attachment_url TEXT NOT NULL DEFAULT '',
+      card_count INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive')),
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
@@ -454,8 +480,40 @@ function initSchema(db) {
   rebuildWeightedModeTables(db);
 
   const currentRuleColumns = db.prepare('PRAGMA table_info(project_rules)').all().map((column) => column.name);
+  if (!currentRuleColumns.includes('cards_enabled')) {
+    db.exec('ALTER TABLE project_rules ADD COLUMN cards_enabled INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!currentRuleColumns.includes('card_score_per_card')) {
+    db.exec('ALTER TABLE project_rules ADD COLUMN card_score_per_card INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!currentRuleColumns.includes('card_score_type')) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE project_rules ADD COLUMN card_score_type TEXT NOT NULL DEFAULT 'rank'");
+      db.exec("UPDATE project_rules SET card_score_type = 'exchange' WHERE cards_enabled = 1");
+    })();
+  }
+  if (!currentRuleColumns.includes('card_rank_scores')) {
+    db.exec("ALTER TABLE project_rules ADD COLUMN card_rank_scores TEXT NOT NULL DEFAULT '{}'");
+  }
+  if (!currentRuleColumns.includes('vote_score_type')) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE project_rules ADD COLUMN vote_score_type TEXT NOT NULL DEFAULT 'rank'");
+      db.exec(`
+        UPDATE project_rules SET vote_score_type = 'vote'
+        WHERE project_id IN (SELECT id FROM projects WHERE status NOT IN ('draft', 'ready'))
+      `);
+    })();
+  }
+  if (!currentRuleColumns.includes('vote_rank_scores')) {
+    db.exec("ALTER TABLE project_rules ADD COLUMN vote_rank_scores TEXT NOT NULL DEFAULT '{}'");
+  }
   if (!currentRuleColumns.includes('negative_single_entry_max_votes')) {
     db.exec('ALTER TABLE project_rules ADD COLUMN negative_single_entry_max_votes INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  const entryColumns = db.prepare('PRAGMA table_info(entries)').all().map((column) => column.name);
+  if (!entryColumns.includes('card_count')) {
+    db.exec('ALTER TABLE entries ADD COLUMN card_count INTEGER NOT NULL DEFAULT 0;');
   }
 
   const projectColumns = db.prepare('PRAGMA table_info(projects)').all();

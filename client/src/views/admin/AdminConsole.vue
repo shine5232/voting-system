@@ -182,6 +182,33 @@
                   <template v-else-if="column.key === 'owner'">
                     {{ record.department_name || '-' }} / {{ record.leader_name || '-' }}
                   </template>
+                  <template v-else-if="column.key === 'cardCount'">
+                    <div class="table-actions card-count-control">
+                      <input
+                        class="card-count-input"
+                        type="number"
+                        min="0"
+                        step="1"
+                        :value="cardCountDrafts[record.id] ?? record.card_count ?? 0"
+                        :disabled="selectedProject?.status !== 'voting' || savingCardEntryId === record.id"
+                        @input="setCardCountDraft(record.id, $event)"
+                      />
+                      <a-button
+                        v-if="selectedProject?.status === 'voting'"
+                        size="small"
+                        type="primary"
+                        :loading="savingCardEntryId === record.id"
+                        :disabled="savingCardEntryId !== 0 && savingCardEntryId !== record.id"
+                        @click="saveEntryCardCount(record)"
+                      >保存</a-button>
+                    </div>
+                  </template>
+                  <template v-else-if="column.key === 'cardRank'">
+                    {{ record.card_rank ?? '—' }}
+                  </template>
+                  <template v-else-if="column.key === 'cardScore'">
+                    {{ record.card_score ?? 0 }}
+                  </template>
                   <template v-else-if="column.key === 'status'">
                     {{ entryStatusText(record.status) }}
                   </template>
@@ -202,9 +229,49 @@
             </div>
 
             <div v-if="projectTab === 'rules'" class="sub-panel">
-              <div class="sub-head"><strong>投票/评分规则</strong><a-button type="primary" @click="confirmAction('确认保存规则', '确认保存当前投票/评分规则？', saveRule)"><template #icon><SaveOutlined /></template>保存规则</a-button></div>
+              <div class="sub-head"><strong>投票/评分规则</strong><a-button type="primary" :disabled="!canEditProjectRules" @click="confirmAction('确认保存规则', '确认保存当前投票/评分规则？', saveRule)"><template #icon><SaveOutlined /></template>保存规则</a-button></div>
               <div class="form-grid">
                 <label><span>模式</span><select v-model="ruleForm.voteMode"><option value="vote">投票</option><option value="score">评分</option><option value="weighted_group">加权分组投票</option></select></label>
+                <label>
+                  <span>评委计分类型</span>
+                  <select v-model="ruleForm.voteScoreType" :disabled="!canEditProjectRules">
+                    <option value="rank">排名积分</option>
+                    <option value="vote">投票分数</option>
+                  </select>
+                </label>
+                <label class="check"><input v-model="ruleForm.cardsEnabled" type="checkbox" :disabled="!canEditProjectRules" /> 启用卡牌</label>
+                <template v-if="ruleForm.cardsEnabled">
+                  <label>
+                    <span>卡牌计分类型</span>
+                    <select v-model="ruleForm.cardScoreType" :disabled="!canEditProjectRules">
+                      <option value="rank">排名积分</option>
+                      <option value="exchange">兑换分数</option>
+                    </select>
+                  </label>
+                  <label v-if="ruleForm.cardScoreType === 'exchange'">
+                    <span>每张卡牌兑换分值</span>
+                    <input v-model.number="ruleForm.cardScorePerCard" type="number" min="0" step="1" :disabled="!canEditProjectRules" />
+                  </label>
+                </template>
+                <fieldset v-for="section in rankScoreSections" :key="section.field" class="wide rank-score-rules" :disabled="!canEditProjectRules">
+                  <legend>{{ section.title }}</legend>
+                  <p v-if="!rankCount">添加参赛作品后即可设置各名次的积分。</p>
+                  <template v-else>
+                    <p>留空使用默认积分。并列时名次连续，例如 1、1、2。{{ section.note }}</p>
+                    <div class="rank-score-fields">
+                      <label v-for="rank in rankCount" :key="rank">
+                        <span>第 {{ rank }} 名</span>
+                        <input
+                          v-model.number="ruleForm[section.field][rank]"
+                          type="number"
+                          min="0"
+                          step="1"
+                          :placeholder="String(rankCount - rank + 1)"
+                        />
+                      </label>
+                    </div>
+                  </template>
+                </fieldset>
                 <label v-if="ruleForm.voteMode === 'score'"><span>评分下限</span><input v-model.number="ruleForm.scoreMin" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'score'"><span>评分上限</span><input v-model.number="ruleForm.scoreMax" type="number" /></label>
                 <label v-if="ruleForm.voteMode === 'vote'"><span>单作品票数上限</span><input v-model.number="ruleForm.singleEntryMaxVotes" type="number" /></label>
@@ -305,6 +372,12 @@
                 <template #bodyCell="{ column, record, index }">
                   <template v-if="column.key === 'rank'">{{ index + 1 }}</template>
                   <template v-else-if="column.key === 'total'"><strong>{{ resultMainScore(record) }}</strong></template>
+                  <template v-else-if="column.key === 'voteScore'">{{ record.voteScore ?? record.adjustedTotalScore ?? record.totalScore ?? 0 }}</template>
+                  <template v-else-if="column.key === 'voteRank'">{{ record.voteRank ?? '—' }}</template>
+                  <template v-else-if="column.key === 'votePoints'">{{ record.votePoints ?? 0 }}</template>
+                  <template v-else-if="column.key === 'cardCount'">{{ record.cardCount ?? 0 }}</template>
+                  <template v-else-if="column.key === 'cardRank'">{{ record.cardRank ?? '—' }}</template>
+                  <template v-else-if="column.key === 'cardScore'">{{ record.cardScore ?? 0 }}</template>
                   <template v-else-if="column.key?.startsWith('group:')">{{ groupScore(record, column.roleCode) }}</template>
                   <template v-else-if="column.key === 'adjusted'">{{ record.adjustedTotalScore ?? '-' }}</template>
                 </template>
@@ -609,6 +682,11 @@ const projects = ref([]);
 const selectedProjectId = ref(0);
 const selectedProject = ref(null);
 const entries = ref([]);
+const cardCountDrafts = reactive({});
+const savingCardEntryId = ref(0);
+const cardsEnabled = ref(false);
+const cardScoreType = ref('rank');
+const resultVoteScoreType = ref('vote');
 const judges = ref([]);
 const allJudges = ref([]);
 const judgeRoles = ref([]);
@@ -671,13 +749,18 @@ const judgePagination = reactive({
   showTotal: (total) => `共 ${total} 条`
 });
 
-const entryColumns = [
+const entryColumns = computed(() => [
   { title: '排序', dataIndex: 'sort_order', width: 90 },
   { title: '作品', key: 'entry', dataIndex: 'entry_name' },
   { title: '部门/负责人', key: 'owner', width: 220 },
+  ...(cardsEnabled.value ? [
+    { title: '卡牌数量', key: 'cardCount', width: 175 },
+    ...(cardScoreType.value === 'rank' ? [{ title: '卡牌排名', key: 'cardRank', width: 100 }] : []),
+    { title: '卡牌分', key: 'cardScore', width: 100 }
+  ] : []),
   { title: '状态', key: 'status', width: 100 },
   { title: '操作', key: 'actions', width: 180 }
-];
+]);
 
 const projectJudgeColumns = [
   { title: '账号', dataIndex: 'username', width: 140 },
@@ -691,11 +774,25 @@ const projectJudgeColumns = [
 ];
 
 const resultColumns = computed(() => {
+  const voteColumns = [
+    { title: '评委投票分', key: 'voteScore', width: 110 },
+    ...(resultVoteScoreType.value === 'rank' ? [
+      { title: '评委排名', key: 'voteRank', width: 100 },
+      { title: '评委排名积分', key: 'votePoints', width: 120 }
+    ] : [])
+  ];
+  const cardColumns = cardsEnabled.value ? [
+    { title: '卡牌数量', key: 'cardCount', width: 100 },
+    ...(cardScoreType.value === 'rank' ? [{ title: '卡牌排名', key: 'cardRank', width: 100 }] : []),
+    { title: '卡牌分', key: 'cardScore', width: 100 }
+  ] : [];
   if (selectedProject.value?.vote_mode === WEIGHTED_GROUP_MODE) {
     return [
       { title: '排名', key: 'rank', width: 90 },
       { title: '作品', dataIndex: 'entryName' },
       { title: '最终得分', key: 'total', width: 120 },
+      ...voteColumns,
+      ...cardColumns,
       ...resultWeightedGroups.value.map((group) => ({
         title: group.roleName,
         key: `group:${group.roleCode}`,
@@ -709,6 +806,8 @@ const resultColumns = computed(() => {
     { title: '排名', key: 'rank', width: 90 },
     { title: '作品', dataIndex: 'entryName' },
     { title: '总分', key: 'total', width: 120 },
+    ...voteColumns,
+    ...cardColumns,
     { title: '原始', dataIndex: 'totalScore', width: 120 },
     { title: '修正', key: 'adjusted', width: 120 }
   ];
@@ -769,6 +868,16 @@ const judgeSelectOptions = computed(() => allJudges.value.map((judge) => ({
   value: judge.id,
   label: `${judge.real_name || '-'}（${judge.username || '-'}）${judge.department_name ? ` - ${judge.department_name}` : ''}`
 })));
+const canEditProjectRules = computed(() => ['draft', 'ready'].includes(selectedProject.value?.status));
+const rankCount = computed(() => Number(selectedProject.value?.active_entry_count ?? 0));
+const rankScoreSections = computed(() => [
+  ...(ruleForm.voteScoreType === 'rank' ? [{
+    field: 'voteRankScores', title: '评委各名次积分', note: '评委投票分为 0 或负分的作品得 0 积分。'
+  }] : []),
+  ...(ruleForm.cardsEnabled && ruleForm.cardScoreType === 'rank' ? [{
+    field: 'cardRankScores', title: '卡牌各名次积分', note: '零张卡牌得 0 分。'
+  }] : [])
+]);
 
 function statusText(status) {
   return { draft: '草稿', ready: '待开始', voting: '投票中', ended: '已结束', locked: '已锁定', published: '已发布' }[status] || status;
@@ -1193,9 +1302,19 @@ async function loadProjectTab() {
   if (projectTab.value === 'results') await loadResults();
 }
 
-async function loadEntries() {
-  const res = await adminApi.listEntries(selectedProjectId.value);
-  entries.value = res.data.data || [];
+async function loadEntries({ preserveDrafts = false } = {}) {
+  const projectId = selectedProjectId.value;
+  const [entriesRes, ruleRes] = await Promise.all([
+    adminApi.listEntries(projectId),
+    adminApi.getRule(projectId)
+  ]);
+  if (projectId !== selectedProjectId.value) return;
+  entries.value = entriesRes.data.data || [];
+  cardScoreType.value = ruleRes.data.data?.card_score_type ?? 'rank';
+  cardsEnabled.value = Number(ruleRes.data.data?.cards_enabled || 0) === 1;
+  if (!preserveDrafts) {
+    for (const entryId of Object.keys(cardCountDrafts)) delete cardCountDrafts[entryId];
+  }
 }
 
 async function loadRule() {
@@ -1208,6 +1327,12 @@ async function loadRule() {
   }
   assignForm(ruleForm, {
     voteMode: rule.vote_mode || selectedProject.value?.vote_mode || 'vote',
+    voteScoreType: rule.vote_score_type ?? 'rank',
+    voteRankScores: JSON.parse(rule.vote_rank_scores || '{}'),
+    cardsEnabled: Number(rule.cards_enabled || 0) === 1,
+    cardScoreType: rule.card_score_type ?? 'rank',
+    cardRankScores: JSON.parse(rule.card_rank_scores || '{}'),
+    cardScorePerCard: Number(rule.card_score_per_card ?? 1),
     scoreMin: Number(rule.score_min ?? 0),
     scoreMax: Number(rule.score_max ?? 100),
     mustScoreAllEntries: !!rule.must_score_all_entries,
@@ -1221,6 +1346,43 @@ async function loadRule() {
     singleEntryMaxPercent: Number(((rule.single_entry_max_ratio ?? 0.2) * 100).toFixed(2)),
     roleWeights
   });
+  cardsEnabled.value = Number(rule.cards_enabled || 0) === 1;
+  cardScoreType.value = rule.card_score_type ?? 'rank';
+}
+
+function setCardCountDraft(entryId, event) {
+  cardCountDrafts[entryId] = event.target.value === '' ? '' : Number(event.target.value);
+}
+
+async function saveEntryCardCount(entry) {
+  const cardCount = cardCountDrafts[entry.id] ?? entry.card_count ?? 0;
+  if (!Number.isSafeInteger(cardCount) || cardCount < 0) {
+    message.error('卡牌数量必须为非负整数');
+    cardCountDrafts[entry.id] = Number(entry.card_count || 0);
+    return;
+  }
+
+  savingCardEntryId.value = entry.id;
+  const projectId = selectedProjectId.value;
+  try {
+    const res = await adminApi.updateEntryCardCount(entry.id, cardCount);
+    const updated = res.data.data || {};
+    entry.card_count = Number(updated.card_count ?? cardCount);
+    delete cardCountDrafts[entry.id];
+    message.success('卡牌数量已保存');
+    if (selectedProjectId.value === projectId) {
+      try {
+        await Promise.all([loadEntries({ preserveDrafts: true }), loadResults()]);
+      } catch {
+        message.warning('卡牌数量已保存，刷新页面可查看最新排名');
+      }
+    }
+  } catch (err) {
+    cardCountDrafts[entry.id] = Number(entry.card_count || 0);
+    message.error(err.response?.data?.message || '卡牌数量保存失败');
+  } finally {
+    savingCardEntryId.value = 0;
+  }
 }
 
 async function loadJudges(params = {}) {
@@ -1284,6 +1446,9 @@ async function loadProjectJudges() {
 async function loadResults() {
   const res = await adminApi.getResultSummary(selectedProjectId.value);
   const data = res.data.data || {};
+  resultVoteScoreType.value = data.project?.voteScoreType ?? 'vote';
+  cardsEnabled.value = !!data.project?.cardsEnabled;
+  cardScoreType.value = data.project?.cardScoreType ?? 'rank';
   resultWeightedGroups.value = data.weightedGroups || [];
   resultRows.value = (data.entries || []).sort((a, b) => Number(resultMainScore(b)) - Number(resultMainScore(a)));
 }
@@ -1525,10 +1690,15 @@ async function saveRule() {
   try {
     const payload = {
       ...ruleForm,
+      voteRankScores: Object.fromEntries(Object.entries(ruleForm.voteRankScores || {}).filter(([, score]) => score !== '')),
+      cardRankScores: Object.fromEntries(Object.entries(ruleForm.cardRankScores || {}).filter(([, score]) => score !== '')),
       singleEntryMaxRatio: Number(ruleForm.singleEntryMaxPercent || 0) / 100,
       roleWeights: { ...(ruleForm.roleWeights || {}) }
     };
-    await adminApi.saveRule(selectedProjectId.value, payload);
+    const res = await adminApi.saveRule(selectedProjectId.value, payload);
+    const rule = res.data.data;
+    cardsEnabled.value = Number(rule.cards_enabled) === 1;
+    cardScoreType.value = rule.card_score_type;
     await loadProjectDetail();
     message.success('规则已保存');
   } catch (err) {
@@ -1955,6 +2125,20 @@ textarea:focus {
   min-height: 24px;
   white-space: nowrap;
 }
+.card-count-control {
+  gap: 6px;
+}
+.card-count-input {
+  width: 68px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid #d9d9d9;
+  border-radius: 5px;
+}
+.card-count-input:disabled {
+  color: #8c8c8c;
+  background: #f5f5f5;
+}
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1966,6 +2150,23 @@ textarea:focus {
   font-size: 12px;
   font-weight: 800;
   margin-bottom: 6px;
+}
+.rank-score-rules {
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid #d9dee8;
+  border-radius: 6px;
+}
+.rank-score-rules p {
+  margin: 0 0 10px;
+  color: #475467;
+  font-size: 13px;
+}
+.rank-score-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 10px;
 }
 .form-grid input,
 .form-grid select,

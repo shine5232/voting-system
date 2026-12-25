@@ -21,7 +21,16 @@ function getRule(projectId) {
   return db.prepare('SELECT * FROM project_rules WHERE project_id = ?').get(projectId);
 }
 
-function validateRule(payload) {
+function serializeRankScores(scores, label) {
+  if (!scores || typeof scores !== 'object' || Array.isArray(scores) || Object.entries(scores).some(([rank, score]) => (
+    !/^[1-9]\d*$/.test(rank) || !Number.isSafeInteger(Number(rank)) || !Number.isSafeInteger(score) || score < 0
+  ))) {
+    throw new Error(`${label}名次必须为正整数，排名积分必须为非负整数`);
+  }
+  return JSON.stringify(scores);
+}
+
+function validateRule(payload, existingRule = {}) {
   const voteMode = payload.voteMode;
   if (!VOTE_MODES.includes(voteMode)) {
     throw new Error('投票模式无效');
@@ -29,6 +38,30 @@ function validateRule(payload) {
 
   const scoreMin = Number(payload.scoreMin ?? 0);
   const scoreMax = Number(payload.scoreMax ?? 100);
+  const voteScoreType = payload.voteScoreType ?? existingRule.vote_score_type ?? 'rank';
+  if (!['rank', 'vote'].includes(voteScoreType)) {
+    throw new Error('评委计分类型无效');
+  }
+  const voteRankScores = voteScoreType === 'rank' && Object.hasOwn(payload, 'voteRankScores')
+    ? serializeRankScores(payload.voteRankScores, '评委')
+    : existingRule.vote_rank_scores ?? '{}';
+  const cardsEnabled = (payload.cardsEnabled ?? payload.cards_enabled ?? existingRule.cards_enabled) ? 1 : 0;
+  const cardScoreType = payload.cardScoreType ?? payload.card_score_type ?? existingRule.card_score_type ?? 'rank';
+  if (!['rank', 'exchange'].includes(cardScoreType)) {
+    throw new Error('卡牌计分类型无效');
+  }
+  let cardScorePerCard = existingRule.card_score_per_card ?? 1;
+  let cardRankScores = existingRule.card_rank_scores ?? '{}';
+  const rateField = Object.hasOwn(payload, 'cardScorePerCard') ? 'cardScorePerCard' : 'card_score_per_card';
+  if (cardsEnabled && cardScoreType === 'exchange' && Object.hasOwn(payload, rateField)) {
+    cardScorePerCard = payload[rateField];
+    if (!Number.isSafeInteger(cardScorePerCard) || cardScorePerCard < 0) {
+      throw new Error('每张卡牌兑换分值必须为非负整数');
+    }
+  }
+  if (cardsEnabled && cardScoreType === 'rank' && Object.hasOwn(payload, 'cardRankScores')) {
+    cardRankScores = serializeRankScores(payload.cardRankScores, '卡牌');
+  }
   if (voteMode === 'score' && scoreMin > scoreMax) {
     throw new Error('评分下限不能大于上限');
   }
@@ -101,6 +134,12 @@ function validateRule(payload) {
     voteMode,
     scoreMin,
     scoreMax,
+    voteScoreType,
+    voteRankScores,
+    cardsEnabled,
+    cardScorePerCard,
+    cardScoreType,
+    cardRankScores,
     mustScoreAllEntries: boolFlag(payload.mustScoreAllEntries),
     mustUseAllVotes: boolFlag(payload.mustUseAllVotes),
     allowDraftSave: boolFlag(payload.allowDraftSave),
@@ -121,8 +160,8 @@ function saveRule(projectId, payload) {
   const db = getDb();
   assertRuleEditable(projectId);
 
-  const normalized = validateRule(payload);
   const existed = getRule(projectId);
+  const normalized = validateRule(payload, existed || {});
   const nowSql = "datetime('now', 'localtime')";
 
   if (existed) {
@@ -133,7 +172,9 @@ function saveRule(projectId, payload) {
           single_entry_max_votes = ?, single_entry_max_ratio = ?,
           allow_negative_votes = ?, negative_vote_quota = ?, negative_single_entry_max_votes = ?,
           group_weight_expert = ?, group_weight_guest = ?, group_weight_shareholder = ?,
-          group_weights_json = ?,
+          group_weights_json = ?, cards_enabled = ?, card_score_per_card = ?,
+          card_score_type = ?, card_rank_scores = ?,
+          vote_score_type = ?, vote_rank_scores = ?,
           updated_at = ${nowSql}
       WHERE project_id = ?
     `).run(
@@ -153,6 +194,12 @@ function saveRule(projectId, payload) {
       normalized.groupWeightGuest,
       normalized.groupWeightShareholder,
       normalized.groupWeightsJson,
+      normalized.cardsEnabled,
+      normalized.cardScorePerCard,
+      normalized.cardScoreType,
+      normalized.cardRankScores,
+      normalized.voteScoreType,
+      normalized.voteRankScores,
       projectId
     );
   } else {
@@ -163,9 +210,10 @@ function saveRule(projectId, payload) {
         single_entry_max_votes, single_entry_max_ratio,
         allow_negative_votes, negative_vote_quota, negative_single_entry_max_votes,
         group_weight_expert, group_weight_guest, group_weight_shareholder,
-        group_weights_json,
+        group_weights_json, cards_enabled, card_score_per_card, card_score_type, card_rank_scores,
+        vote_score_type, vote_rank_scores,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowSql}, ${nowSql})
     `).run(
       projectId,
       normalized.voteMode,
@@ -183,7 +231,13 @@ function saveRule(projectId, payload) {
       normalized.groupWeightExpert,
       normalized.groupWeightGuest,
       normalized.groupWeightShareholder,
-      normalized.groupWeightsJson
+      normalized.groupWeightsJson,
+      normalized.cardsEnabled,
+      normalized.cardScorePerCard,
+      normalized.cardScoreType,
+      normalized.cardRankScores,
+      normalized.voteScoreType,
+      normalized.voteRankScores
     );
   }
 

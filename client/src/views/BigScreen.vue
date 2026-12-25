@@ -39,9 +39,7 @@
 
     <div class="bs-footer">
       <span class="footer-line"></span>
-      <span class="legend-item"><span class="legend-dot" style="background:#3b82f6"></span>{{ primaryLegend }}</span>
-      <span v-if="secondaryLegend" class="legend-item"><span class="legend-dot" style="background:#8b5cf6"></span>{{ secondaryLegend }}</span>
-      <span v-for="item in extraLegends" :key="item.name" class="legend-item"><span class="legend-dot" :style="{ background: item.color }"></span>{{ item.name }}</span>
+      <span v-for="item in scoreSeries" :key="item.field" class="legend-item"><span class="legend-dot" :style="{ background: item.to }"></span>{{ item.name }}</span>
       <span class="footer-line"></span>
     </div>
   </div>
@@ -87,6 +85,8 @@ const route = useRoute();
 const projectId = computed(() => route.params.projectId ? Number(route.params.projectId) : 0);
 const isProjectMode = computed(() => !!projectId.value);
 const isWeightedGroupMode = computed(() => summary.value.project?.voteMode === 'weighted_group');
+const cardsEnabled = computed(() => !!summary.value.project?.cardsEnabled);
+const usesVoteRank = computed(() => summary.value.project?.voteScoreType === 'rank');
 
 let ws = null;
 let reconnectTimer = null;
@@ -138,13 +138,15 @@ const sortedTeams = computed(() => {
     title: t.entryName || '',
     subtitle: [t.departmentName, t.leaderName].filter(Boolean).join('  '),
     totalScore: t.finalScore ?? t.adjustedTotalScore ?? t.totalScore ?? 0,
-    expertScore: isWeightedGroupMode.value ? (t.groupScores?.expert?.weightedScore || 0) : (t.totalScore || 0),
-    executiveScore: isWeightedGroupMode.value ? (t.groupScores?.guest?.weightedScore || 0) : Math.max((t.adjustedTotalScore ?? t.totalScore ?? 0) - (t.totalScore || 0), 0),
-    shareholderScore: isWeightedGroupMode.value ? (t.groupScores?.shareholder?.weightedScore || 0) : 0,
+    voteScore: t.voteScore ?? t.adjustedTotalScore ?? t.totalScore ?? 0,
+    votePoints: t.votePoints ?? t.voteScore ?? t.adjustedTotalScore ?? t.totalScore ?? 0,
+    voteRank: t.voteRank,
+    cardScore: Number(t.cardScore || 0),
+    cardRank: t.cardRank,
     groupScores: t.groupScores || {},
     roleScores: t.roleScores || {}
   }));
-  return [...(projectEntries.length ? projectEntries : legacyTeams)].sort((a, b) => b.totalScore - a.totalScore);
+  return isProjectMode.value ? projectEntries : legacyTeams.sort((a, b) => b.totalScore - a.totalScore);
 });
 
 const pageTitle = computed(() => {
@@ -158,42 +160,33 @@ const pageSubTitle = computed(() => {
 
 const totalVotesText = computed(() => String(Math.round(Number(summary.value.totalVotes || 0))));
 
-const colorPairs = [
-  ['#2563eb', '#3b82f6'],
-  ['#7c3aed', '#8b5cf6'],
-  ['#059669', '#10b981'],
-  ['#dc2626', '#ef4444'],
-  ['#d97706', '#f59e0b'],
-  ['#0891b2', '#06b6d4']
-];
 const projectRoleGroups = computed(() => {
   const groups = isWeightedGroupMode.value ? (summary.value.weightedGroups || []) : (summary.value.roleGroups || []);
   return groups.filter((group) => Number(group.judgeCount ?? 1) > 0);
 });
-const projectRoleSeriesDefs = computed(() => projectRoleGroups.value
-  .map((group, index) => ({
-    name: `${group.roleName || group.roleCode}贡献`,
-    roleCode: group.roleCode,
-    from: colorPairs[index % colorPairs.length][0],
-    to: colorPairs[index % colorPairs.length][1]
-  })));
-const primaryLegend = computed(() => (isProjectMode.value && projectRoleSeriesDefs.value.length)
-  ? (projectRoleSeriesDefs.value[0]?.name || '角色贡献')
-  : (isProjectMode.value ? '原始' : '专家'));
-const secondaryLegend = computed(() => (isProjectMode.value && projectRoleSeriesDefs.value.length)
-  ? (projectRoleSeriesDefs.value[1]?.name || '')
-  : (isProjectMode.value ? '修正' : '股东'));
-const extraLegends = computed(() => (isProjectMode.value && projectRoleSeriesDefs.value.length)
-  ? projectRoleSeriesDefs.value.slice(2).map((item) => ({ name: item.name, color: item.to }))
-  : []);
-
-function getSeriesValue(team, item) {
-  if (!item.roleCode) return Number(team[item.field] || 0);
-  if (isWeightedGroupMode.value) {
-    return Number(team.groupScores?.[item.roleCode]?.weightedScore || 0);
+const scoreSeries = computed(() => {
+  if (!isProjectMode.value) {
+    return [
+      { name: '专家', field: 'expertScore', from: '#2563eb', to: '#3b82f6' },
+      { name: '股东', field: 'executiveScore', from: '#7c3aed', to: '#8b5cf6' }
+    ];
   }
-  return Number(team.roleScores?.[item.roleCode]?.adjustedTotal || 0);
-}
+  const series = [{
+    name: usesVoteRank.value ? '评委排名积分' : '评委投票分',
+    field: 'votePoints',
+    from: '#2563eb',
+    to: '#3b82f6'
+  }];
+  if (cardsEnabled.value) {
+    series.push({
+      name: summary.value.project?.cardScoreType === 'rank' ? '卡牌排名积分' : '卡牌兑换分',
+      field: 'cardScore',
+      from: '#d97706',
+      to: '#f59e0b'
+    });
+  }
+  return series;
+});
 
 function makeOption(teams) {
   const names = teams.map(t => {
@@ -201,10 +194,7 @@ function makeOption(teams) {
     const dev = t.subtitle ? ('  ' + t.subtitle) : '';
     return project + '\n' + dev;
   });
-  const seriesDefs = isProjectMode.value && projectRoleSeriesDefs.value.length ? projectRoleSeriesDefs.value : [
-    { name: primaryLegend.value, field: 'expertScore', from: '#2563eb', to: '#3b82f6' },
-    { name: secondaryLegend.value, field: 'executiveScore', from: '#7c3aed', to: '#8b5cf6' }
-  ];
+  const seriesDefs = scoreSeries.value;
   return {
     tooltip: {
       trigger: 'axis',
@@ -219,11 +209,21 @@ function makeOption(teams) {
         const t = teams[idx];
         if (!t) return '';
         const lines = seriesDefs.map((item) => {
-          const value = getSeriesValue(t, item);
+          const value = t[item.field];
           return `<span>● ${item.name}：${Number(value || 0).toFixed(2)}</span>`;
         }).join('<br/>');
+        const roleLines = isProjectMode.value ? projectRoleGroups.value.map(({ roleCode, roleName }) => {
+          const score = isWeightedGroupMode.value
+            ? t.groupScores[roleCode]?.weightedScore
+            : t.roleScores[roleCode]?.adjustedTotal;
+          return `<span>${roleName || roleCode}投票贡献：${Number(score || 0).toFixed(2)}</span><br/>`;
+        }).join('') : '';
         return `<b style="font-size:13px">${t.title || ''}</b><br/>`
           + `${lines}<br/>`
+          + (usesVoteRank.value ? `<span>评委投票分：${Number(t.voteScore || 0).toFixed(2)}</span><br/>` : '')
+          + (t.voteRank ? `<span>评委排名：第 ${t.voteRank} 名</span><br/>` : '')
+          + (t.cardRank ? `<span>卡牌排名：第 ${t.cardRank} 名</span><br/>` : '')
+          + roleLines
           + `<span style="color:#edf2f8;font-weight:700">总分：${Number(t.totalScore || 0).toFixed(2)}</span>`;
       }
     },
@@ -276,7 +276,8 @@ function makeOption(teams) {
       name: item.name,
       type: 'bar',
       stack: 'total',
-      data: teams.map(t => getSeriesValue(t, item)).reverse(),
+      stackStrategy: isProjectMode.value ? 'all' : 'samesign',
+      data: teams.map(t => Number(t[item.field] || 0)).reverse(),
       itemStyle: {
         color: {
           type: 'linear', x: 0, y: 0, x2: 1, y2: 0,
