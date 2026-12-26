@@ -52,15 +52,12 @@
         <div class="panel-head">
           <div class="filters">
             <input v-model="projectQuery.keyword" placeholder="搜索项目/主题" @keyup.enter="loadProjects" />
-            <select v-model="projectQuery.status" @change="loadProjects">
-              <option value="">全部状态</option>
-              <option value="draft">草稿</option>
-              <option value="ready">待开始</option>
-              <option value="voting">投票中</option>
-              <option value="ended">已结束</option>
-              <option value="locked">已锁定</option>
-              <option value="published">已发布</option>
-            </select>
+            <a-select
+              v-model:value="projectQuery.status"
+              :options="[{ value: '', label: '全部状态' }, ...projectStatusOptions]"
+              popup-class-name="admin-mobile-dropdown"
+              @change="loadProjects"
+            />
           </div>
           <a-button type="primary" @click="openProjectForm()">
             <template #icon><PlusOutlined /></template>
@@ -112,19 +109,13 @@
                   <template #icon><DeleteOutlined /></template>
                   删除
                 </a-button>
-                <select
+                <a-select
                   class="status-select"
                   :value="selectedProject.status"
-                  @change="requestStatusChange($event)"
-                >
-                  <option
-                    v-for="status in projectStatusOptions"
-                    :key="status.value"
-                    :value="status.value"
-                  >
-                    {{ status.label }}
-                  </option>
-                </select>
+                  :options="projectStatusOptions"
+                  popup-class-name="admin-mobile-dropdown"
+                  @change="requestStatusChange"
+                />
               </div>
             </div>
 
@@ -231,22 +222,16 @@
             <div v-if="projectTab === 'rules'" class="sub-panel">
               <div class="sub-head"><strong>投票/评分规则</strong><a-button type="primary" :disabled="!canEditProjectRules" @click="confirmAction('确认保存规则', '确认保存当前投票/评分规则？', saveRule)"><template #icon><SaveOutlined /></template>保存规则</a-button></div>
               <div class="form-grid">
-                <label><span>模式</span><select v-model="ruleForm.voteMode"><option value="vote">投票</option><option value="score">评分</option><option value="weighted_group">加权分组投票</option></select></label>
+                <label><span>模式</span><a-select v-model:value="ruleForm.voteMode" :options="voteModeOptions" popup-class-name="admin-mobile-dropdown" /></label>
                 <label>
                   <span>评委计分类型</span>
-                  <select v-model="ruleForm.voteScoreType" :disabled="!canEditProjectRules">
-                    <option value="rank">排名积分</option>
-                    <option value="vote">投票分数</option>
-                  </select>
+                  <a-select v-model:value="ruleForm.voteScoreType" :options="voteScoreTypeOptions" :disabled="!canEditProjectRules" popup-class-name="admin-mobile-dropdown" />
                 </label>
                 <label class="check"><input v-model="ruleForm.cardsEnabled" type="checkbox" :disabled="!canEditProjectRules" /> 启用卡牌</label>
                 <template v-if="ruleForm.cardsEnabled">
                   <label>
                     <span>卡牌计分类型</span>
-                    <select v-model="ruleForm.cardScoreType" :disabled="!canEditProjectRules">
-                      <option value="rank">排名积分</option>
-                      <option value="exchange">兑换分数</option>
-                    </select>
+                    <a-select v-model:value="ruleForm.cardScoreType" :options="cardScoreTypeOptions" :disabled="!canEditProjectRules" popup-class-name="admin-mobile-dropdown" />
                   </label>
                   <label v-if="ruleForm.cardScoreType === 'exchange'">
                     <span>每张卡牌兑换分值</span>
@@ -393,7 +378,7 @@
         <div class="panel-head">
           <div class="filters">
             <input v-model="judgeQuery.keyword" placeholder="搜索账号/姓名/部门" @keyup.enter="searchJudges" />
-            <select v-model="judgeQuery.status" @change="searchJudges"><option value="">全部</option><option value="active">启用</option><option value="disabled">停用</option></select>
+            <a-select v-model:value="judgeQuery.status" :options="statusFilterOptions" popup-class-name="admin-mobile-dropdown" @change="searchJudges" />
             <a-button @click="searchJudges">搜索</a-button>
             <a-button @click="resetJudgeSearch">重置</a-button>
           </div>
@@ -462,7 +447,7 @@
         <div class="panel-head">
           <div class="filters">
             <input v-model="roleQuery.keyword" placeholder="搜索角色编码/名称" @keyup.enter="loadJudgeRoles" />
-            <select v-model="roleQuery.status" @change="loadJudgeRoles"><option value="">全部</option><option value="active">启用</option><option value="disabled">停用</option></select>
+            <a-select v-model:value="roleQuery.status" :options="statusFilterOptions" popup-class-name="admin-mobile-dropdown" @change="loadJudgeRoles" />
           </div>
           <a-button type="primary" @click="openRoleForm()">
             <template #icon><PlusOutlined /></template>
@@ -499,7 +484,7 @@
         <div v-if="modal.type === 'project'" class="form-grid">
           <label><span>项目名称</span><input v-model="projectForm.projectName" required /></label>
           <label><span>比赛主题</span><input v-model="projectForm.themeName" /></label>
-          <label><span>模式</span><select v-model="projectForm.voteMode"><option value="vote">投票</option><option value="score">评分</option><option value="weighted_group">加权分组投票</option></select></label>
+          <label><span>模式</span><a-select v-model:value="projectForm.voteMode" :options="voteModeOptions" popup-class-name="admin-mobile-dropdown" /></label>
           <label>
             <span>开始时间</span>
             <a-date-picker
@@ -527,7 +512,7 @@
           <label><span>部门名称</span><input v-model="entryForm.departmentName" /></label>
           <label><span>负责人</span><input v-model="entryForm.leaderName" /></label>
           <label><span>排序号</span><input v-model.number="entryForm.sortOrder" type="number" /></label>
-          <label><span>状态</span><select v-model="entryForm.status"><option value="active">启用</option><option value="inactive">停用</option></select></label>
+          <label><span>状态</span><a-select v-model:value="entryForm.status" :options="enabledStatusOptions" popup-class-name="admin-mobile-dropdown" /></label>
           <label class="wide"><span>简介</span><textarea v-model="entryForm.description"></textarea></label>
         </div>
 
@@ -537,7 +522,7 @@
           <label><span>姓名</span><input v-model="judgeForm.realName" required /></label>
           <label><span>手机号</span><input v-model="judgeForm.phone" /></label>
           <label><span>部门</span><input v-model="judgeForm.departmentName" /></label>
-          <label><span>状态</span><select v-model="judgeForm.status"><option value="active">启用</option><option value="disabled">停用</option></select></label>
+          <label><span>状态</span><a-select v-model:value="judgeForm.status" :options="judgeStatusOptions" popup-class-name="admin-mobile-dropdown" /></label>
           <label class="wide"><span>备注</span><textarea v-model="judgeForm.remark"></textarea></label>
         </div>
 
@@ -551,14 +536,13 @@
               :options="judgeSelectOptions"
               option-filter-prop="label"
               placeholder="请选择评委"
+              popup-class-name="admin-mobile-dropdown"
               show-search
             />
           </label>
           <label>
             <span>评委角色</span>
-            <select v-model="bindForm.projectRole" @change="applyRoleQuota">
-              <option v-for="role in activeJudgeRoles" :key="role.role_code" :value="role.role_code">{{ role.role_name }}</option>
-            </select>
+            <a-select v-model:value="bindForm.projectRole" :options="activeJudgeRoleOptions" popup-class-name="admin-mobile-dropdown" @change="applyRoleQuota" />
           </label>
           <label><span>配额</span><input v-model.number="bindForm.quota" type="number" /></label>
           <label v-if="selectedProject?.vote_mode === 'vote'"><span>负票配额</span><input v-model.number="bindForm.negativeVoteQuota" type="number" /></label>
@@ -570,7 +554,7 @@
             <input v-model="bindForm.singleEntryNoLimit" type="checkbox" />
             正票单项不限
           </label>
-          <label><span>状态</span><select v-model="bindForm.status"><option value="active">启用</option><option value="disabled">停用</option></select></label>
+          <label><span>状态</span><a-select v-model:value="bindForm.status" :options="judgeStatusOptions" popup-class-name="admin-mobile-dropdown" /></label>
         </div>
 
         <div v-if="modal.type === 'role'" class="form-grid">
@@ -578,7 +562,7 @@
           <label><span>角色名称</span><input v-model="roleForm.roleName" required /></label>
           <label><span>默认配额</span><input v-model.number="roleForm.defaultQuota" type="number" /></label>
           <label><span>排序号</span><input v-model.number="roleForm.sortOrder" type="number" /></label>
-          <label><span>状态</span><select v-model="roleForm.status"><option value="active">启用</option><option value="disabled">停用</option></select></label>
+          <label><span>状态</span><a-select v-model:value="roleForm.status" :options="judgeStatusOptions" popup-class-name="admin-mobile-dropdown" /></label>
           <label class="wide"><span>备注</span><textarea v-model="roleForm.remark"></textarea></label>
         </div>
 
@@ -733,6 +717,32 @@ const projectStatusOptions = [
   { value: 'locked', label: '已锁定' },
   { value: 'published', label: '已发布' }
 ];
+const voteModeOptions = [
+  { value: 'vote', label: '投票' },
+  { value: 'score', label: '评分' },
+  { value: 'weighted_group', label: '加权分组投票' }
+];
+const voteScoreTypeOptions = [
+  { value: 'rank', label: '排名积分' },
+  { value: 'vote', label: '投票分数' }
+];
+const cardScoreTypeOptions = [
+  { value: 'rank', label: '排名积分' },
+  { value: 'exchange', label: '兑换分数' }
+];
+const statusFilterOptions = [
+  { value: '', label: '全部' },
+  { value: 'active', label: '启用' },
+  { value: 'disabled', label: '停用' }
+];
+const enabledStatusOptions = [
+  { value: 'active', label: '启用' },
+  { value: 'inactive', label: '停用' }
+];
+const judgeStatusOptions = [
+  { value: 'active', label: '启用' },
+  { value: 'disabled', label: '停用' }
+];
 
 const tablePagination = {
   pageSize: 100,
@@ -857,6 +867,10 @@ const modalTitle = computed(() => ({
 }[modal.type] || ''));
 const activeJudgeRoles = computed(() => judgeRoles.value
   .filter((role) => role.status === 'active'));
+const activeJudgeRoleOptions = computed(() => activeJudgeRoles.value.map((role) => ({
+  value: role.role_code,
+  label: role.role_name
+})));
 const weightedRuleRoles = computed(() => activeJudgeRoles.value);
 const weightedGroups = computed(() => weightedRuleRoles.value.map((role) => ({
   roleCode: role.role_code,
@@ -1717,9 +1731,7 @@ async function changeStatus(status) {
   }
 }
 
-function requestStatusChange(event) {
-  const status = event.target.value;
-  event.target.value = selectedProject.value?.status || '';
+function requestStatusChange(status) {
   if (!status || status === selectedProject.value?.status) return;
   confirmAction(
     '确认修改项目状态',
@@ -1981,7 +1993,6 @@ textarea {
   resize: vertical;
 }
 input:focus,
-select:focus,
 textarea:focus {
   border-color: #ff3000;
   box-shadow: 0 0 0 3px rgba(255, 48, 0, 0.08);
@@ -2320,6 +2331,215 @@ textarea:focus {
     padding-right: 0;
     padding-bottom: 12px;
     max-height: 320px;
+  }
+}
+@media (max-width: 640px) {
+  .admin-shell {
+    min-height: 100dvh;
+    grid-template-rows: 56px minmax(0, 1fr);
+  }
+  .sidebar {
+    height: 56px;
+    min-height: 56px;
+    gap: 4px;
+    padding: 8px 10px;
+    flex-wrap: nowrap;
+    overflow-y: hidden;
+  }
+  .side-brand {
+    flex: 0 0 auto;
+    gap: 8px;
+    padding: 4px 8px 4px 0;
+    margin-right: 2px;
+  }
+  .side-logo {
+    width: 32px;
+    height: 32px;
+  }
+  .side-brand strong {
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .side-brand span {
+    max-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sidebar button {
+    flex: 0 0 auto;
+    height: 36px;
+    padding: 0 9px;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .sidebar .logout {
+    margin-left: 0;
+  }
+  .workspace {
+    padding: 14px 12px 24px;
+  }
+  .topbar {
+    align-items: flex-start;
+    gap: 10px;
+  }
+  h1 {
+    font-size: 21px;
+  }
+  .topbar p {
+    max-width: 34em;
+    line-height: 1.5;
+  }
+  .top-actions {
+    flex: 0 0 auto;
+  }
+  .panel {
+    min-height: 0;
+    padding: 12px;
+  }
+  .panel-head,
+  .sub-head {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .panel-head > .ant-btn,
+  .sub-head > .ant-btn {
+    align-self: flex-start;
+  }
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(104px, 0.62fr);
+    width: 100%;
+  }
+  .filters input {
+    min-width: 0;
+  }
+  .filters :deep(.ant-select) {
+    min-width: 0;
+    width: 100%;
+  }
+  .admin-shell :deep(.ant-select-selector) {
+    min-height: 44px;
+    align-items: center;
+    padding-inline: 12px !important;
+  }
+  .admin-shell :deep(.ant-select-selection-item),
+  .admin-shell :deep(.ant-select-selection-placeholder) {
+    line-height: 42px !important;
+    font-size: 16px;
+  }
+  .admin-shell :deep(.ant-select-arrow) {
+    inset-inline-end: 12px;
+  }
+  :global(.admin-mobile-dropdown .ant-select-item) {
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 16px;
+  }
+  :global(.admin-mobile-dropdown) {
+    max-height: min(50vh, 320px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .split {
+    min-height: 0;
+    gap: 12px;
+  }
+  .list-pane {
+    max-height: 230px;
+  }
+  .detail-title {
+    display: block;
+  }
+  .detail-title h2 {
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+  .detail-title p {
+    overflow-wrap: anywhere;
+  }
+  .row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    margin-top: 10px;
+  }
+  .row-actions > .ant-btn {
+    flex: 1 1 calc(50% - 8px);
+    min-width: 0;
+  }
+  .row-actions .status-select {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .stats div {
+    padding: 10px;
+  }
+  .stats strong {
+    font-size: 18px;
+    overflow-wrap: anywhere;
+  }
+  .tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .tabs button {
+    flex: 0 0 auto;
+    padding-inline: 10px;
+  }
+  .sub-head .row-actions {
+    margin-top: 0;
+  }
+  .sub-panel :deep(.ant-table-wrapper),
+  .panel :deep(.ant-table-wrapper) {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .sub-panel :deep(.ant-table),
+  .panel :deep(.ant-table) {
+    min-width: 620px;
+  }
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .form-grid .wide {
+    grid-column: auto;
+  }
+  .modal-mask {
+    align-items: end;
+    padding: 12px;
+  }
+  .modal-card {
+    max-height: calc(100dvh - 24px);
+    padding: 16px;
+    border-radius: 12px;
+  }
+  .modal-actions {
+    position: sticky;
+    bottom: -16px;
+    padding: 10px 0 2px;
+    background: #fff;
+  }
+}
+@media (max-width: 400px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+  .top-actions {
+    margin-left: auto;
+  }
+  .row-actions > .ant-btn {
+    flex-basis: 100%;
   }
 }
 </style>
