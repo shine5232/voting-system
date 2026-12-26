@@ -27,20 +27,32 @@
       </div>
     </header>
 
-    <div class="bs-ranking" :class="{ 'one-column': !hasRightColumn }">
-      <div class="chart-col chart-left">
+    <div class="bs-ranking" :class="{ 'one-column': !hasRightColumn, 'has-breakdown': showBreakdown }">
+      <div class="chart-col chart-left" :style="breakdownChartSize">
         <v-chart :option="leftChartOption" autoresize />
       </div>
       <div v-if="hasRightColumn" class="chart-divider"></div>
-      <div v-if="hasRightColumn" class="chart-col chart-right">
+      <div v-if="hasRightColumn" class="chart-col chart-right" :style="breakdownChartSize">
         <v-chart :option="rightChartOption" autoresize />
       </div>
     </div>
 
     <div class="bs-footer">
-      <span class="footer-line"></span>
-      <span v-for="item in scoreSeries" :key="item.field" class="legend-item"><span class="legend-dot" :style="{ background: item.to }"></span>{{ item.name }}</span>
-      <span class="footer-line"></span>
+      <div class="legend-group">
+        <span class="legend-label">得分</span>
+        <span v-for="item in scoreSeries" :key="item.field" class="legend-item">
+          <span class="legend-dot" :style="{ background: item.color }"></span>{{ item.name }}
+        </span>
+      </div>
+      <div v-if="showBreakdown" class="legend-group">
+        <span class="legend-label">明细</span>
+        <span v-for="item in roleBreakdownSeries" :key="item.roleCode" class="legend-item">
+          <span class="legend-dot" :style="{ background: item.color }"></span>{{ item.name }}
+        </span>
+        <span v-if="cardsEnabled" class="legend-item">
+          <span class="legend-dot" :style="{ background: cardBreakdown.color }"></span>{{ cardBreakdown.name }}
+        </span>
+      </div>
     </div>
   </div>
 </template>
@@ -50,7 +62,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
-import { BarChart } from 'echarts/charts';
+import { BarChart, CustomChart } from 'echarts/charts';
 import {
   TitleComponent,
   TooltipComponent,
@@ -63,6 +75,7 @@ import { voteApi } from '../api/vote';
 use([
   CanvasRenderer,
   BarChart,
+  CustomChart,
   TitleComponent,
   TooltipComponent,
   LegendComponent,
@@ -87,6 +100,13 @@ const isProjectMode = computed(() => !!projectId.value);
 const isWeightedGroupMode = computed(() => summary.value.project?.voteMode === 'weighted_group');
 const cardsEnabled = computed(() => !!summary.value.project?.cardsEnabled);
 const usesVoteRank = computed(() => summary.value.project?.voteScoreType === 'rank');
+const judgeInputLabel = computed(() => {
+  if (summary.value.project?.voteMode === 'score') return '评委原始评分';
+  return Number(summary.value.rule?.allow_negative_votes) === 1 ? '评委原始净票' : '评委原始票数';
+});
+const judgeInputUnit = computed(() => summary.value.project?.voteMode === 'score' ? '分' : '票');
+const voteScoreLabel = computed(() => isWeightedGroupMode.value ? '评委加权得分' : '评委投票分');
+const judgeInputFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 
 let ws = null;
 let reconnectTimer = null;
@@ -137,10 +157,12 @@ const sortedTeams = computed(() => {
     entryOrder: t.sortOrder,
     title: t.entryName || '',
     subtitle: [t.departmentName, t.leaderName].filter(Boolean).join('  '),
+    judgeInputTotal: Number(t.totalScore ?? 0),
     totalScore: t.finalScore ?? t.adjustedTotalScore ?? t.totalScore ?? 0,
     voteScore: t.voteScore ?? t.adjustedTotalScore ?? t.totalScore ?? 0,
     votePoints: t.votePoints ?? t.voteScore ?? t.adjustedTotalScore ?? t.totalScore ?? 0,
     voteRank: t.voteRank,
+    cardCount: Number(t.cardCount ?? 0),
     cardScore: Number(t.cardScore || 0),
     cardRank: t.cardRank,
     groupScores: t.groupScores || {},
@@ -164,37 +186,149 @@ const projectRoleGroups = computed(() => {
   const groups = isWeightedGroupMode.value ? (summary.value.weightedGroups || []) : (summary.value.roleGroups || []);
   return groups.filter((group) => Number(group.judgeCount ?? 1) > 0);
 });
+const showBreakdown = computed(() => isProjectMode.value && (projectRoleGroups.value.length > 0 || cardsEnabled.value));
+const VOTE_BAR_COLOR = '#4DA6FF';
+const CARD_SCORE_COLOR = '#FFB024';
+const CARD_COUNT_COLOR = '#A78BFA';
+const ROLE_BAR_COLORS = ['#2ED9C0', '#CBD5E1', '#79E9DC', '#9FAFC5', '#16BDA8', '#E4EBF3'];
+
 const scoreSeries = computed(() => {
   if (!isProjectMode.value) {
     return [
-      { name: '专家', field: 'expertScore', from: '#2563eb', to: '#3b82f6' },
-      { name: '股东', field: 'executiveScore', from: '#7c3aed', to: '#8b5cf6' }
+      { name: '专家', field: 'expertScore', color: VOTE_BAR_COLOR },
+      { name: '股东', field: 'executiveScore', color: ROLE_BAR_COLORS[0] }
     ];
   }
   const series = [{
-    name: usesVoteRank.value ? '评委排名积分' : '评委投票分',
+    name: usesVoteRank.value ? '评委排名积分' : voteScoreLabel.value,
     field: 'votePoints',
-    from: '#2563eb',
-    to: '#3b82f6'
+    color: VOTE_BAR_COLOR
   }];
   if (cardsEnabled.value) {
     series.push({
       name: summary.value.project?.cardScoreType === 'rank' ? '卡牌排名积分' : '卡牌兑换分',
       field: 'cardScore',
-      from: '#d97706',
-      to: '#f59e0b'
+      color: CARD_SCORE_COLOR
     });
   }
   return series;
 });
 
-function makeOption(teams) {
-  const names = teams.map(t => {
-    const project = (t.entryOrder ? t.entryOrder + '.' : '') + (t.title || '');
-    const dev = t.subtitle ? ('  ' + t.subtitle) : '';
-    return project + '\n' + dev;
+function formatJudgeInput(value, unit = judgeInputUnit.value) {
+  return `${judgeInputFormat.format(Number(value ?? 0))} ${unit}`;
+}
+
+function getRoleScore(team, roleCode) {
+  const scores = isWeightedGroupMode.value ? team.groupScores : team.roleScores;
+  return scores[roleCode] || {};
+}
+
+const maximumCardCount = computed(() => sortedTeams.value.reduce(
+  (maximum, team) => Math.max(maximum, team.cardCount ?? 0), 1
+));
+
+function breakdownBar({ x, y, width, height, name, value, color, fillRatio = 1 }) {
+  if (width <= 0 || height <= 0) return [];
+  const fontSize = Math.min(12, Math.floor(height - 1));
+  const textWidth = (value.length - 1) * fontSize * 0.6 + fontSize;
+  const textStyle = {
+    y: y + height / 2, fontSize, fontFamily: 'Noto Sans SC, Microsoft YaHei, sans-serif', verticalAlign: 'middle',
+    ...(fillRatio === 1 ? { fill: '#0b1525' } : { fill: '#edf4ff', stroke: '#0b1525', lineWidth: 3 })
+  };
+  const children = [];
+  if (fillRatio < 1) {
+    children.push({
+      type: 'rect', shape: { x, y, width, height },
+      style: { fill: color, opacity: 0.22 }
+    });
+  }
+  if (fillRatio > 0) {
+    children.push({
+      type: 'rect', shape: { x, y, width: width * fillRatio, height },
+      style: { fill: color }
+    });
+  }
+  if (fontSize < 9 || width < textWidth + 10) return children;
+  const nameWidth = width - textWidth - 14;
+  if (name && nameWidth >= fontSize * 2) {
+    children.push({
+      type: 'text', style: { ...textStyle, x: x + 5, text: name, width: nameWidth, overflow: 'truncate' }
+    });
+  }
+  children.push({
+    type: 'text', style: { ...textStyle, x: x + width - 5, text: value, align: 'right', fontWeight: 700 }
   });
+  return children;
+}
+
+const PROJECT_BAR_RATIO = 0.42;
+const PROJECT_BAR_MAX_WIDTH = 36;
+const cardBreakdown = { name: '卡牌数量', color: CARD_COUNT_COLOR };
+const roleBreakdownSeries = computed(() => projectRoleGroups.value.map(({ roleCode, roleName }, index) => ({
+  roleCode,
+  name: roleName || roleCode,
+  color: ROLE_BAR_COLORS[index % ROLE_BAR_COLORS.length]
+})));
+
+function makeBreakdownSeries(chartTeams, roles, showCards, judgeUnit) {
+  const maxCards = maximumCardCount.value;
+  return {
+    id: 'entry-breakdown',
+    type: 'custom',
+    silent: true,
+    tooltip: { show: false },
+    encode: { x: -1, y: 0 },
+    data: chartTeams.map((_, index) => [index]),
+    renderItem: (params, api) => {
+      const index = api.value(0);
+      const team = chartTeams[index];
+      const [origin, centerY] = api.coord([0, index]);
+      const [judgeEnd] = api.coord([team.votePoints, index]);
+      const [cardEnd] = api.coord([team.totalScore, index]);
+      const bandHeight = Math.abs(api.size([0, 1])[1]);
+      const halfBar = Math.min(bandHeight * PROJECT_BAR_RATIO, PROJECT_BAR_MAX_WIDTH) / 2;
+      const height = Math.min(20, Math.floor(bandHeight / 2 - halfBar - 3));
+      if (height < 10) return null;
+
+      const top = centerY + halfBar + 2;
+      const judgeWidth = Math.abs(judgeEnd - origin);
+      const hasCardSegment = showCards && team.cardScore > 0;
+      const overlaps = hasCardSegment && team.votePoints < 0;
+      const rowHeight = overlaps ? (height - 2) / 2 : height;
+      const roleValues = roles.map(({ roleCode }) => Number(getRoleScore(team, roleCode).rawTotal ?? 0));
+      const roleTotal = roleValues.reduce((sum, value) => sum + Math.abs(value), 0);
+      const children = [];
+      let roleStart = Math.min(origin, judgeEnd);
+      if (judgeWidth > 0 && roleTotal > 0) {
+        roles.forEach(({ name, color }, i) => {
+          const value = roleValues[i];
+          const width = judgeWidth * Math.abs(value) / roleTotal;
+          children.push(...breakdownBar({
+            x: roleStart, y: top, width, height: rowHeight,
+            name, value: formatJudgeInput(value, judgeUnit), color
+          }));
+          roleStart += width;
+        });
+      }
+      if (hasCardSegment) {
+        children.push(...breakdownBar({
+          x: Math.min(judgeEnd, cardEnd), y: overlaps ? top + rowHeight + 2 : top,
+          width: Math.abs(cardEnd - judgeEnd), height: rowHeight,
+          ...cardBreakdown, value: formatJudgeInput(team.cardCount, '张'),
+          fillRatio: team.cardCount / maxCards
+        }));
+      }
+      return { type: 'group', $mergeChildren: false, children };
+    }
+  };
+}
+
+function makeOption(teams) {
+  const chartTeams = [...teams].reverse();
+  const names = chartTeams.map(t => (t.entryOrder ? t.entryOrder + '.' : '') + (t.title || ''));
   const seriesDefs = scoreSeries.value;
+  const roles = projectRoleGroups.value;
+  const withBreakdown = showBreakdown.value;
   return {
     tooltip: {
       trigger: 'axis',
@@ -205,25 +339,26 @@ function makeOption(teams) {
       textStyle: { color: '#edf2f8', fontSize: 13 },
       padding: [10, 14],
       formatter: (params) => {
-        const idx = names.length - 1 - params[0].dataIndex;
-        const t = teams[idx];
+        const t = chartTeams[params[0]?.dataIndex];
         if (!t) return '';
         const lines = seriesDefs.map((item) => {
           const value = t[item.field];
           return `<span>● ${item.name}：${Number(value || 0).toFixed(2)}</span>`;
         }).join('<br/>');
-        const roleLines = isProjectMode.value ? projectRoleGroups.value.map(({ roleCode, roleName }) => {
-          const score = isWeightedGroupMode.value
-            ? t.groupScores[roleCode]?.weightedScore
-            : t.roleScores[roleCode]?.adjustedTotal;
-          return `<span>${roleName || roleCode}投票贡献：${Number(score || 0).toFixed(2)}</span><br/>`;
+        const roleLines = isProjectMode.value ? roles.map(({ roleCode, roleName }) => {
+          const role = getRoleScore(t, roleCode);
+          const score = isWeightedGroupMode.value ? role.weightedScore : role.adjustedTotal;
+          const input = formatJudgeInput(role.rawTotal);
+          return `<span>${roleName || roleCode}：${input} · 计分贡献 ${Number(score || 0).toFixed(2)}</span><br/>`;
         }).join('') : '';
         return `<b style="font-size:13px">${t.title || ''}</b><br/>`
+          + (isProjectMode.value ? `<span>${judgeInputLabel.value}：${formatJudgeInput(t.judgeInputTotal)}</span><br/>` : '')
           + `${lines}<br/>`
-          + (usesVoteRank.value ? `<span>评委投票分：${Number(t.voteScore || 0).toFixed(2)}</span><br/>` : '')
+          + (usesVoteRank.value ? `<span>${voteScoreLabel.value}：${Number(t.voteScore || 0).toFixed(2)}</span><br/>` : '')
           + (t.voteRank ? `<span>评委排名：第 ${t.voteRank} 名</span><br/>` : '')
           + (t.cardRank ? `<span>卡牌排名：第 ${t.cardRank} 名</span><br/>` : '')
           + roleLines
+          + (isProjectMode.value && cardsEnabled.value ? `<span>卡牌数量：${judgeInputFormat.format(t.cardCount)} 张</span><br/>` : '')
           + `<span style="color:#edf2f8;font-weight:700">总分：${Number(t.totalScore || 0).toFixed(2)}</span>`;
       }
     },
@@ -243,17 +378,18 @@ function makeOption(teams) {
     },
     yAxis: {
       type: 'category',
-      data: names.reverse(),
+      data: names,
       axisLabel: {
         color: '#c8d6e5',
         fontSize: 14,
         width: 220,
         lineHeight: 18,
         overflow: 'truncate',
-        formatter: (value) => {
-          const lines = value.split('\n');
-          if (lines.length < 2) return value;
-          return '{project|' + lines[0] + '}\n{dev|' + lines[1] + '}';
+        formatter: (title, index) => {
+          const team = chartTeams[index];
+          if (!team) return title;
+          const subtitle = team.subtitle ? `\n{dev|${team.subtitle}}` : '';
+          return `{project|${title}}${subtitle}`;
         },
         rich: {
           project: {
@@ -272,27 +408,18 @@ function makeOption(teams) {
       axisLine: { show: false },
       axisTick: { show: false }
     },
-    series: seriesDefs.map((item, index) => ({
+    series: [...seriesDefs.map((item, index) => ({
       name: item.name,
       type: 'bar',
       stack: 'total',
       stackStrategy: isProjectMode.value ? 'all' : 'samesign',
-      data: teams.map(t => Number(t[item.field] || 0)).reverse(),
-      itemStyle: {
-        color: {
-          type: 'linear', x: 0, y: 0, x2: 1, y2: 0,
-          colorStops: [
-            { offset: 0, color: item.from },
-            { offset: 1, color: item.to }
-          ]
-        }
-      },
+      data: chartTeams.map(t => Number(t[item.field] || 0)),
+      itemStyle: { color: item.color },
       label: index === seriesDefs.length - 1 ? {
         show: true,
         position: 'right',
         formatter: (params) => {
-          const idx = names.length - 1 - params.dataIndex;
-          const t = teams[idx];
+          const t = chartTeams[params.dataIndex];
           if (!t || t.totalScore === 0) return '';
           return Number(t.totalScore || 0).toFixed(2);
         },
@@ -301,8 +428,9 @@ function makeOption(teams) {
         fontWeight: 600,
         fontFamily: 'Plus Jakarta Sans, Rajdhani, sans-serif'
       } : undefined,
-      barWidth: '55%'
-    })),
+      barWidth: withBreakdown ? `${PROJECT_BAR_RATIO * 100}%` : '55%',
+      barMaxWidth: withBreakdown ? PROJECT_BAR_MAX_WIDTH : undefined
+    })), ...(withBreakdown ? [makeBreakdownSeries(chartTeams, roleBreakdownSeries.value, cardsEnabled.value, judgeInputUnit.value)] : [])],
     animationDuration: 600,
     animationEasing: 'cubicOut'
   };
@@ -314,6 +442,9 @@ const columnSplitIndex = computed(() => {
 });
 
 const hasRightColumn = computed(() => sortedTeams.value.length > 10);
+const breakdownChartSize = computed(() => showBreakdown.value && columnSplitIndex.value
+  ? { minHeight: `${columnSplitIndex.value * 50 + 16}px` }
+  : undefined);
 
 const leftChartOption = computed(() => {
   const all = sortedTeams.value;
@@ -506,6 +637,9 @@ onUnmounted(() => {
   overflow: hidden;
   box-shadow: 0 0 40px rgba(59, 130, 246, 0.04);
 }
+.bs-ranking.has-breakdown {
+  overflow-y: auto;
+}
 .chart-col {
   flex: 1;
   min-width: 0;
@@ -529,16 +663,23 @@ onUnmounted(() => {
   margin-top: 8px;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px 18px;
   letter-spacing: 1px;
   font-family: 'Plus Jakarta Sans', 'Rajdhani', sans-serif;
 }
-.footer-line {
-  flex: 0 0 40px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(59, 130, 246, 0.15), transparent);
+.legend-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 12px;
+}
+.legend-label {
+  color: #b6c8dd;
+  font-weight: 700;
 }
 .legend-item {
   display: flex;
@@ -548,6 +689,7 @@ onUnmounted(() => {
   color: #7b8da8;
 }
 .legend-dot {
+  flex: 0 0 10px;
   width: 10px;
   height: 10px;
   border-radius: 2px;
